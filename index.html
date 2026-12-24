@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Статусы сотрудников</title>
+  <meta name="description" content="Онлайн-список сотрудников и их статусов: работаю, на перерыве, выходной.">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#1b2a32">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="preload" href="./vendor/fonts/golos-text-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Статусы">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="demoBanner" class="banner" hidden>
+    <strong>Демо-режим.</strong> Данные хранятся только в этом браузере. Для синхронизации укажите Supabase в <code>config.js</code>.
+  </div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="9.4" fill="#1b2a32"/>
+            <path d="M7.7 12.4 L10.7 15.4 L16.5 8.9" fill="none" stroke="#ffcb05" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1 class="brand-title">
+            <span class="brand-title-long">Статусы сотрудников</span>
+            <span class="brand-title-short">Статусы</span>
+          </h1>
+        </div>
+      </div>
+      <span id="syncPill" class="sync-pill" data-state="connecting" role="status" aria-live="polite">
+        <span class="sync-dot" aria-hidden="true"></span>
+        <span id="syncText">Подключение…</span>
+      </span>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="meCard" class="card me-card" hidden aria-label="Ваш статус">
+      <div class="me-top">
+        <div>
+          <div class="me-label">Ваш статус</div>
+          <div class="me-name" id="meName"></div>
+        </div>
+        <button id="changeMe" class="link-btn" type="button">Сменить</button>
+      </div>
+      <div class="segmented" id="statusPicker" role="group" aria-label="Выберите свой статус">
+        <button class="seg-btn st-working" type="button" data-status="working" aria-pressed="false">
+          <span class="seg-dot" aria-hidden="true"></span><span>Работаю</span>
+        </button>
+        <button class="seg-btn st-break" type="button" data-status="break" aria-pressed="false">
+          <span class="seg-dot" aria-hidden="true"></span><span>Перерыв</span>
+        </button>
+        <button class="seg-btn st-dayoff" type="button" data-status="dayoff" aria-pressed="false">
+          <span class="seg-dot" aria-hidden="true"></span><span>Выходной</span>
+        </button>
+      </div>
+    </section>
+
+    <section id="summary" class="summary" aria-label="Фильтр по статусу" hidden></section>
+
+    <section class="card list-card" aria-label="Список сотрудников">
+      <div class="list-head">
+        <span class="list-title">Сотрудник</span>
+        <span class="list-title">Статус</span>
+      </div>
+      <div id="listState" class="state">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Загружаем список…</span>
+      </div>
+      <ul id="employeeList" class="employee-list" hidden></ul>
+    </section>
+  </main>
+
+  <div id="chooser" class="overlay" hidden>
+    <div class="chooser-card" role="dialog" aria-modal="true" aria-labelledby="chooserTitle">
+      <div class="chooser-head">
+        <h2 id="chooserTitle">Кто вы?</h2>
+        <p id="chooserSubtitle">Выберите своё имя из списка — потом сможете в любой момент поменять статус.</p>
+      </div>
+      <div class="search-wrap">
+        <input id="chooserSearch" type="search" inputmode="numeric" placeholder="Поиск по номеру…" autocomplete="off" aria-label="Поиск сотрудника по номеру">
+      </div>
+      <div id="chooserList" class="chooser-list" aria-label="Сотрудники"></div>
+      <button id="chooserCancel" class="ghost-btn" type="button" hidden>Отмена</button>
+    </div>
+  </div>
+
+  <div id="deptChooser" class="overlay" hidden>
+    <div class="chooser-card dept-card" role="dialog" aria-modal="true" aria-labelledby="deptTitle">
+      <div class="chooser-head">
+        <h2 id="deptTitle">Подразделение</h2>
+        <p id="deptSubtitle">Выберите подразделение на сегодня</p>
+      </div>
+      <div id="deptOptions" class="dept-options" aria-label="Подразделения"></div>
+      <button id="deptCancel" class="ghost-btn" type="button">Отмена</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="./vendor/supabase.js"></script>
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
