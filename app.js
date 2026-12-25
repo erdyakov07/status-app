@@ -11,6 +11,8 @@
     unknown: { label: 'Не отмечен' },
   };
   const PICKABLE = ['working', 'break', 'dayoff'];
+  // Порядок статусов в списке: сначала работают, потом перерыв, выходной, в конце не отмеченные
+  const STATUS_ORDER = { working: 0, break: 1, dayoff: 2, unknown: 3 };
   // Подразделения: код (хранится в базе) -> подпись на экране
   const DEPARTMENT = {
     rm: { label: 'РМ' },
@@ -25,6 +27,7 @@
   const POLL_MS = 15000;
   const LS_ME = 'statusApp.employeeId';
   const LS_DEMO = 'statusApp.demoData';
+  const LS_DEMO_PINS = 'statusApp.demoPins';
   const EMP_COLUMNS = 'id, name, status, updated_at, department, department_changed_by, department_updated_at';
 
   const cfg = window.APP_CONFIG || {};
@@ -58,6 +61,17 @@
     deptSubtitle: document.getElementById('deptSubtitle'),
     deptOptions: document.getElementById('deptOptions'),
     deptCancel: document.getElementById('deptCancel'),
+    pinModal: document.getElementById('pinModal'),
+    pinTitle: document.getElementById('pinTitle'),
+    pinSubtitle: document.getElementById('pinSubtitle'),
+    pinForm: document.getElementById('pinForm'),
+    pinInputLabel: document.getElementById('pinInputLabel'),
+    pinInput: document.getElementById('pinInput'),
+    pinRepeatWrap: document.getElementById('pinRepeatWrap'),
+    pinRepeat: document.getElementById('pinRepeat'),
+    pinError: document.getElementById('pinError'),
+    pinSubmit: document.getElementById('pinSubmit'),
+    pinCancel: document.getElementById('pinCancel'),
     toast: document.getElementById('toast'),
   };
 
@@ -77,6 +91,11 @@
     chooserOpen: false,
     chooserCanCancel: false,
     deptTarget: null, // id сотрудника, которому сейчас меняем подразделение
+    pinTarget: null, // id сотрудника, для которого открыто окно PIN
+    pinMode: null, // 'setup' — придумать PIN, 'login' — ввести существующий
+    pinBusy: false,
+    pinOnSuccess: null,
+    pinOnCancel: null,
   };
 
   let realtimeStarted = false;
@@ -84,6 +103,9 @@
   let toastTimer = null;
   let deptResetTimer = null;
   let resettingDepartments = false;
+  let checkingChoice = false;
+  let checkingStoredPin = false;
+  let pinWarned = false;
   // id сотрудников, для которых изменение подразделения ещё сохраняется (оптимистичное обновление)
   const deptSaving = new Set();
 
@@ -113,7 +135,7 @@
     const changedBy = Number(row && row.department_changed_by);
     return {
       id,
-      name: String((row && row.name) || 'Сотрудник №' + id),
+      name: String((row && row.name) || 'Сотрудник'),
       status,
       updated_at: row && row.updated_at ? row.updated_at : null,
       department,
@@ -128,6 +150,20 @@
 
   function statusLabel(status) {
     return (STATUS[status] || STATUS.unknown).label;
+  }
+
+  function statusRank(status) {
+    return Object.prototype.hasOwnProperty.call(STATUS_ORDER, status) ? STATUS_ORDER[status] : 3;
+  }
+
+  // Сравнение имён по алфавиту; числа внутри имён идут по порядку (№2 раньше №10)
+  function compareNames(a, b) {
+    return a.name.localeCompare(b.name, 'ru', { numeric: true });
+  }
+
+  // Сортировка для основного списка: по статусу, внутри группы — по имени
+  function sortEmployees(list) {
+    return list.slice().sort((a, b) => statusRank(a.status) - statusRank(b.status) || compareNames(a, b));
   }
 
   // ---------- Хранилище: демо-режим (localStorage) ----------
@@ -167,6 +203,39 @@
       } catch (e) {
         /* ignore */
       }
+    },
+
+    // PIN-коды в демо-режиме храним только в этом браузере (без синхронизации)
+    pins() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(LS_DEMO_PINS) || '{}');
+        return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+      } catch (e) {
+        return {};
+      }
+    },
+
+    async hasPin(id) {
+      const pins = this.pins();
+      return typeof pins[id] === 'string' && /^\d{4}$/.test(pins[id]);
+    },
+
+    async setPin(id, pin) {
+      if (!/^\d{4}$/.test(pin)) throw new Error('PIN должен состоять из 4 цифр');
+      const pins = this.pins();
+      if (typeof pins[id] === 'string') throw new Error('PIN уже установлен');
+      pins[id] = pin;
+      try {
+        localStorage.setItem(LS_DEMO_PINS, JSON.stringify(pins));
+      } catch (e) {
+        /* ignore */
+      }
+      return true;
+    },
+
+    async verifyPin(id, pin) {
+      const pins = this.pins();
+      return typeof pins[id] === 'string' && pins[id] === pin;
     },
 
     async updateStatus(id, status) {
@@ -289,6 +358,25 @@
       return (data || []).map(normalizeEmployee);
     },
 
+    // PIN хранится только как хеш в защищённой таблице; доступ — через RPC-функции
+    async hasPin(id) {
+      const { data, error } = await this.client.rpc('employee_has_pin', { p_employee_id: id });
+      if (error) throw error;
+      return Boolean(data);
+    },
+
+    async setPin(id, pin) {
+      const { data, error } = await this.client.rpc('set_employee_pin', { p_employee_id: id, p_pin: pin });
+      if (error) throw error;
+      return Boolean(data);
+    },
+
+    async verifyPin(id, pin) {
+      const { data, error } = await this.client.rpc('verify_employee_pin', { p_employee_id: id, p_pin: pin });
+      if (error) throw error;
+      return Boolean(data);
+    },
+
     subscribe(onRowChange, onStatusChange) {
       this.client
         .channel('employees-realtime')
@@ -375,7 +463,7 @@
 
   function employeeNameById(id) {
     const emp = state.employees.find((e) => e.id === id);
-    return emp ? emp.name : 'Сотрудник №' + id;
+    return emp ? emp.name : 'Сотрудник';
   }
 
   // ---------- Отрисовка ----------
@@ -496,7 +584,7 @@
     return badge;
   }
 
-  // Плашка подразделения + подпись «изменил Сотрудник №N» под ней
+  // Плашка подразделения + подпись «изменил <имя>» под ней
   function buildDeptBlock(emp) {
     const dept = effectiveDepartment(emp);
     const wrap = document.createElement('span');
@@ -580,9 +668,10 @@
       return;
     }
 
+    const sorted = sortEmployees(state.employees);
     const visible = state.filter
-      ? state.employees.filter((emp) => emp.status === state.filter)
-      : state.employees;
+      ? sorted.filter((emp) => emp.status === state.filter)
+      : sorted;
 
     if (!visible.length) {
       showListState(
@@ -604,11 +693,6 @@
       const li = document.createElement('li');
       li.className = 'emp-row' + (isMe ? ' is-me' : '');
       li.dataset.id = String(emp.id);
-
-      const num = document.createElement('span');
-      num.className = 'emp-num';
-      num.setAttribute('aria-hidden', 'true');
-      num.textContent = String(emp.id);
 
       const main = document.createElement('span');
       main.className = 'emp-main';
@@ -644,7 +728,7 @@
       }
       if (meta.childNodes.length) side.appendChild(meta);
 
-      li.append(num, main, side);
+      li.append(main, side);
       frag.appendChild(li);
     }
     el.employeeList.replaceChildren(frag);
@@ -653,21 +737,17 @@
   // ---------- Выбор сотрудника ----------
 
   function renderChooserList() {
-    const rawQuery = el.chooserSearch.value.trim().toLowerCase();
-    const query = rawQuery.replace(/^№\s*/, '');
-    const items = state.employees.filter((emp) => {
-      if (!query) return true;
-      return (
-        String(emp.id).indexOf(query) !== -1 ||
-        emp.name.toLowerCase().indexOf(query) !== -1
-      );
-    });
+    const query = el.chooserSearch.value.trim().toLowerCase();
+    // В окне выбора — только имена, по алфавиту; поиск идёт только по имени
+    const items = state.employees
+      .filter((emp) => !query || emp.name.toLowerCase().indexOf(query) !== -1)
+      .sort(compareNames);
 
     el.chooserList.replaceChildren();
     if (!items.length) {
       const empty = document.createElement('div');
       empty.className = 'choice-empty';
-      empty.textContent = 'Никого не нашли — попробуйте другой номер';
+      empty.textContent = 'Никого не нашли — проверьте имя';
       el.chooserList.appendChild(empty);
       return;
     }
@@ -678,11 +758,6 @@
       btn.type = 'button';
       btn.className = 'choice' + (emp.id === state.meId ? ' is-current' : '');
       btn.dataset.id = String(emp.id);
-
-      const num = document.createElement('span');
-      num.className = 'emp-num';
-      num.setAttribute('aria-hidden', 'true');
-      num.textContent = String(emp.id);
 
       const name = document.createElement('span');
       name.className = 'choice-name';
@@ -695,11 +770,16 @@
       dot.setAttribute('aria-hidden', 'true');
       status.append(dot, document.createTextNode(statusLabel(emp.status)));
 
-      btn.append(num, name, status);
+      btn.append(name, status);
       btn.addEventListener('click', () => chooseMe(emp.id));
       frag.appendChild(btn);
     }
     el.chooserList.replaceChildren(frag);
+  }
+
+  function syncBodyModal() {
+    const anyOpen = state.chooserOpen || !el.deptChooser.hidden || !el.pinModal.hidden;
+    document.body.classList.toggle('modal-open', anyOpen);
   }
 
   function openChooser(canCancel) {
@@ -710,13 +790,13 @@
     el.chooserTitle.textContent = state.chooserCanCancel ? 'Сменить сотрудника' : 'Кто вы?';
     el.chooserSubtitle.textContent = state.chooserCanCancel
       ? 'Выберите своё имя из списка.'
-      : 'Выберите своё имя из списка — потом сможете в любой момент поменять статус.';
+      : 'Выберите своё имя из списка — при первом входе нужно будет придумать PIN из 4 цифр.';
     el.chooserCancel.hidden = !state.chooserCanCancel;
     el.chooserSearch.value = '';
     renderChooserList();
 
     el.chooser.hidden = false;
-    document.body.classList.add('modal-open');
+    syncBodyModal();
 
     if (window.matchMedia && window.matchMedia('(pointer: fine)').matches) {
       setTimeout(() => {
@@ -728,7 +808,7 @@
   function closeChooser() {
     state.chooserOpen = false;
     el.chooser.hidden = true;
-    document.body.classList.remove('modal-open');
+    syncBodyModal();
     if (state.meId != null) {
       try {
         el.changeMe.focus({ preventScroll: true });
@@ -738,16 +818,260 @@
     }
   }
 
+  // ---------- PIN-код ----------
+
+  function hidePinError() {
+    el.pinError.hidden = true;
+    el.pinError.textContent = '';
+  }
+
+  function showPinError(message) {
+    el.pinError.textContent = message;
+    el.pinError.hidden = false;
+  }
+
+  function focusPinInput() {
+    try {
+      el.pinInput.focus({ preventScroll: true });
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function sanitizePinField(input) {
+    const digits = input.value.replace(/\D/g, '').slice(0, 4);
+    if (input.value !== digits) input.value = digits;
+  }
+
+  function setPinBusy(busy) {
+    state.pinBusy = busy;
+    el.pinInput.disabled = busy;
+    el.pinRepeat.disabled = busy;
+    el.pinSubmit.disabled = busy;
+    el.pinCancel.disabled = busy;
+    if (busy) {
+      el.pinSubmit.textContent = state.pinMode === 'setup' ? 'Сохраняем…' : 'Проверяем…';
+    } else {
+      el.pinSubmit.textContent = state.pinMode === 'setup' ? 'Сохранить PIN' : 'Войти';
+    }
+  }
+
+  function openPinModal(opts) {
+    const emp = state.employees.find((e) => e.id === opts.targetId);
+    if (!emp) return;
+    state.pinTarget = opts.targetId;
+    state.pinMode = opts.mode;
+    state.pinOnSuccess = opts.onSuccess || null;
+    state.pinOnCancel = opts.onCancel || null;
+    state.pinBusy = false;
+
+    const setup = opts.mode === 'setup';
+    el.pinTitle.textContent = setup ? 'Придумайте PIN' : 'Введите PIN';
+    el.pinSubtitle.textContent = setup
+      ? emp.name + ' · 4 цифры для входа с другого устройства'
+      : emp.name + ' · введите ваш PIN из 4 цифр';
+    el.pinInputLabel.textContent = setup ? 'PIN из 4 цифр' : 'PIN-код';
+    el.pinRepeatWrap.hidden = !setup;
+    el.pinInput.disabled = false;
+    el.pinRepeat.disabled = false;
+    el.pinSubmit.disabled = false;
+    el.pinCancel.disabled = false;
+    el.pinSubmit.textContent = setup ? 'Сохранить PIN' : 'Войти';
+    el.pinInput.value = '';
+    el.pinRepeat.value = '';
+    hidePinError();
+
+    el.pinModal.hidden = false;
+    syncBodyModal();
+
+    setTimeout(() => {
+      if (!el.pinModal.hidden) focusPinInput();
+    }, 30);
+  }
+
+  function closePinModal() {
+    state.pinTarget = null;
+    state.pinMode = null;
+    state.pinBusy = false;
+    state.pinOnSuccess = null;
+    state.pinOnCancel = null;
+    el.pinModal.hidden = true;
+    el.pinInput.value = '';
+    el.pinRepeat.value = '';
+    el.pinRepeatWrap.hidden = true;
+    el.pinInput.disabled = false;
+    el.pinRepeat.disabled = false;
+    el.pinSubmit.disabled = false;
+    el.pinCancel.disabled = false;
+    hidePinError();
+    syncBodyModal();
+  }
+
+  function cancelPinModal() {
+    if (state.pinBusy || el.pinModal.hidden) return;
+    const onCancel = state.pinOnCancel;
+    closePinModal();
+    if (onCancel) onCancel();
+    else if (state.chooserOpen) {
+      setTimeout(() => {
+        if (state.chooserOpen && el.pinModal.hidden) el.chooserSearch.focus();
+      }, 30);
+    }
+  }
+
+  function pinErrorMessage(err, mode) {
+    const raw = String((err && err.message) || '');
+    if (raw.indexOf('уже установлен') !== -1) {
+      return 'PIN для этого сотрудника уже установлен. Закройте окно и попробуйте войти ещё раз.';
+    }
+    if (mode === 'setup') {
+      return 'Не удалось сохранить PIN. Проверьте интернет и попробуйте ещё раз.';
+    }
+    return 'Не удалось проверить PIN. Проверьте интернет и попробуйте ещё раз.';
+  }
+
+  async function submitPin() {
+    if (state.pinBusy || state.pinTarget == null || !state.pinMode) return;
+    const targetId = state.pinTarget;
+    const mode = state.pinMode;
+    const pin = el.pinInput.value.trim();
+
+    if (!/^\d{4}$/.test(pin)) {
+      showPinError('PIN должен состоять из 4 цифр');
+      focusPinInput();
+      return;
+    }
+
+    if (mode === 'setup') {
+      const repeat = el.pinRepeat.value.trim();
+      if (!/^\d{4}$/.test(repeat)) {
+        showPinError('Повторите PIN — тоже 4 цифры');
+        try {
+          el.pinRepeat.focus({ preventScroll: true });
+        } catch (e) {
+          /* ignore */
+        }
+        return;
+      }
+      if (pin !== repeat) {
+        showPinError('PIN не совпал. Попробуйте ещё раз');
+        el.pinRepeat.value = '';
+        try {
+          el.pinRepeat.focus({ preventScroll: true });
+        } catch (e) {
+          /* ignore */
+        }
+        return;
+      }
+    }
+
+    hidePinError();
+    setPinBusy(true);
+
+    try {
+      if (mode === 'setup') {
+        await store.setPin(targetId, pin);
+      } else {
+        const ok = await store.verifyPin(targetId, pin);
+        if (!ok) {
+          setPinBusy(false);
+          showPinError('Неверный PIN. Попробуйте ещё раз');
+          el.pinInput.value = '';
+          focusPinInput();
+          return;
+        }
+      }
+
+      const onSuccess = state.pinOnSuccess;
+      closePinModal();
+      if (onSuccess) onSuccess(targetId);
+    } catch (err) {
+      console.error('Ошибка PIN:', err);
+      showPinError(pinErrorMessage(err, mode));
+    } finally {
+      if (state.pinTarget === targetId) setPinBusy(false);
+    }
+  }
+
   function chooseMe(id) {
+    if (checkingChoice) return;
     const emp = state.employees.find((e) => e.id === id);
     if (!emp) return;
-    const changed = state.meId !== id;
-    state.meId = id;
-    storeMe(id);
-    closeChooser();
+    if (state.meId === id) {
+      closeChooser();
+      return;
+    }
+
+    checkingChoice = true;
+    store
+      .hasPin(id)
+      .then((hasPin) => {
+        if (!state.chooserOpen || !el.pinModal.hidden) return;
+        openPinModal({
+          mode: hasPin ? 'login' : 'setup',
+          targetId: id,
+          onSuccess: (empId) => {
+            const e = state.employees.find((x) => x.id === empId);
+            const changed = state.meId !== empId;
+            state.meId = empId;
+            storeMe(empId);
+            closeChooser();
+            renderAll();
+            const prefix = hasPin ? '' : 'PIN сохранён. ';
+            if (changed || !hasPin) {
+              toast(prefix + (e ? 'Вы выбрали: ' + e.name : 'Вы вошли'), 2600);
+            }
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          },
+        });
+      })
+      .catch((err) => {
+        console.error('Не удалось проверить PIN:', err);
+        toast('Не удалось проверить PIN. Проверьте интернет и попробуйте ещё раз.');
+      })
+      .finally(() => {
+        checkingChoice = false;
+      });
+  }
+
+  function logoutAndChoose() {
+    state.meId = null;
+    storeMe(null);
     renderAll();
-    if (changed) toast('Вы выбрали: ' + emp.name, 2200);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    openChooser(false);
+  }
+
+  // Если сотрудник уже выбран на этом устройстве, но PIN ещё не установлен —
+  // после обновления приложения один раз просим придумать PIN.
+  async function ensureStoredMePin() {
+    if (checkingStoredPin || state.loading || state.loadError) return;
+    if (state.meId == null || state.chooserOpen || !el.pinModal.hidden) return;
+    const id = state.meId;
+
+    checkingStoredPin = true;
+    try {
+      const hasPin = await store.hasPin(id);
+      if (state.meId !== id || state.chooserOpen || !el.pinModal.hidden) return;
+      if (hasPin) return;
+      openPinModal({
+        mode: 'setup',
+        targetId: id,
+        onSuccess: () => {
+          toast('PIN сохранён', 2200);
+        },
+        onCancel: () => {
+          if (state.meId === id) logoutAndChoose();
+        },
+      });
+    } catch (err) {
+      console.warn('Не удалось проверить PIN при запуске:', err);
+      if (!pinWarned) {
+        pinWarned = true;
+        toast('Не удалось проверить PIN. Убедитесь, что migration_pin.sql выполнен в Supabase.', 4200);
+      }
+    } finally {
+      checkingStoredPin = false;
+    }
   }
 
   function maybeOpenChooser() {
@@ -780,6 +1104,7 @@
   function mergeEmployee(cur, next) {
     if (!cur) return next;
     const out = Object.assign({}, cur);
+    if (next.name) out.name = next.name;
     if (newerOrEqual(next.updated_at, cur.updated_at)) {
       out.status = next.status;
       out.updated_at = next.updated_at;
@@ -881,14 +1206,14 @@
     }
 
     el.deptChooser.hidden = false;
-    document.body.classList.add('modal-open');
+    syncBodyModal();
   }
 
   function closeDeptChooser() {
     if (el.deptChooser.hidden) return;
     state.deptTarget = null;
     el.deptChooser.hidden = true;
-    if (!state.chooserOpen) document.body.classList.remove('modal-open');
+    syncBodyModal();
   }
 
   async function setDepartment(empId, code) {
@@ -1044,6 +1369,7 @@
       renderAll();
       resetExpiredDepartments(new Date());
       maybeOpenChooser();
+      ensureStoredMePin();
       return;
     }
 
@@ -1058,6 +1384,7 @@
       startRealtime();
       startPolling();
       maybeOpenChooser();
+      ensureStoredMePin();
     } catch (err) {
       console.error('Не удалось загрузить сотрудников:', err);
       state.loading = false;
@@ -1104,9 +1431,32 @@
       if (event.target === el.deptChooser) closeDeptChooser();
     });
 
+    el.pinInput.addEventListener('input', () => {
+      sanitizePinField(el.pinInput);
+      hidePinError();
+    });
+
+    el.pinRepeat.addEventListener('input', () => {
+      sanitizePinField(el.pinRepeat);
+      hidePinError();
+    });
+
+    el.pinForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      submitPin();
+    });
+
+    el.pinCancel.addEventListener('click', cancelPinModal);
+
+    el.pinModal.addEventListener('click', (event) => {
+      if (event.target === el.pinModal) cancelPinModal();
+    });
+
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
-      if (!el.deptChooser.hidden) {
+      if (!el.pinModal.hidden) {
+        cancelPinModal();
+      } else if (!el.deptChooser.hidden) {
         closeDeptChooser();
       } else if (state.chooserOpen && state.chooserCanCancel) {
         closeChooser();

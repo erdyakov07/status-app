@@ -87,10 +87,10 @@
     <div class="chooser-card" role="dialog" aria-modal="true" aria-labelledby="chooserTitle">
       <div class="chooser-head">
         <h2 id="chooserTitle">Кто вы?</h2>
-        <p id="chooserSubtitle">Выберите своё имя из списка — потом сможете в любой момент поменять статус.</p>
+        <p id="chooserSubtitle">Выберите своё имя из списка — при первом входе нужно будет придумать PIN из 4 цифр.</p>
       </div>
       <div class="search-wrap">
-        <input id="chooserSearch" type="search" inputmode="numeric" placeholder="Поиск по номеру…" autocomplete="off" aria-label="Поиск сотрудника по номеру">
+        <input id="chooserSearch" type="search" placeholder="Поиск по имени…" autocomplete="off" aria-label="Поиск сотрудника по имени">
       </div>
       <div id="chooserList" class="chooser-list" aria-label="Сотрудники"></div>
       <button id="chooserCancel" class="ghost-btn" type="button" hidden>Отмена</button>
@@ -105,6 +105,30 @@
       </div>
       <div id="deptOptions" class="dept-options" aria-label="Подразделения"></div>
       <button id="deptCancel" class="ghost-btn" type="button">Отмена</button>
+    </div>
+  </div>
+
+  <div id="pinModal" class="overlay" hidden>
+    <div class="chooser-card pin-card" role="dialog" aria-modal="true" aria-labelledby="pinTitle">
+      <div class="chooser-head">
+        <h2 id="pinTitle">PIN-код</h2>
+        <p id="pinSubtitle">Введите PIN из 4 цифр</p>
+      </div>
+      <form id="pinForm" class="pin-form" novalidate>
+        <label class="pin-field" for="pinInput">
+          <span class="pin-label" id="pinInputLabel">PIN-код</span>
+          <input id="pinInput" class="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" aria-describedby="pinError">
+        </label>
+        <label class="pin-field" id="pinRepeatWrap" for="pinRepeat">
+          <span class="pin-label">Повторите PIN</span>
+          <input id="pinRepeat" class="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off">
+        </label>
+        <p id="pinError" class="pin-error" role="alert" hidden></p>
+        <div class="pin-actions">
+          <button id="pinSubmit" class="primary-btn pin-submit" type="submit">Войти</button>
+          <button id="pinCancel" class="ghost-btn pin-cancel" type="button">Отмена</button>
+        </div>
+      </form>
     </div>
   </div>
 

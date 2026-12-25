@@ -2,7 +2,7 @@
  * Если меняете файлы приложения и хотите сбросить кэш у пользователей,
  * увеличьте номер версии в CACHE_NAME. */
 
-const CACHE_NAME = 'status-app-v7';
+const CACHE_NAME = 'status-app-v10';
 
 const ASSETS = [
   './',
