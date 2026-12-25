@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Статусы сотрудников</title>
-  <meta name="description" content="Онлайн-список сотрудников и их статусов: работаю, на перерыве, выходной.">
+  <meta name="description" content="Онлайн-список сотрудников и их статусов: работаю, на перерыве, выходной, отпуск или больничный.">
   <meta name="robots" content="noindex, nofollow">
   <meta name="theme-color" content="#1b2a32">
   <link rel="manifest" href="./manifest.webmanifest">
@@ -26,17 +26,18 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <span class="brand-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24">
+        <button id="ownerEntry" class="brand-icon brand-btn" type="button" aria-label="Вход владельца" title="Вход владельца">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="9.4" fill="#1b2a32"/>
             <path d="M7.7 12.4 L10.7 15.4 L16.5 8.9" fill="none" stroke="#ffcb05" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-        </span>
+        </button>
         <div class="brand-text">
           <h1 class="brand-title">
             <span class="brand-title-long">Статусы сотрудников</span>
             <span class="brand-title-short">Статусы</span>
           </h1>
+          <span id="ownerModeLabel" class="brand-sub" hidden>режим владельца</span>
         </div>
       </div>
       <span id="syncPill" class="sync-pill" data-state="connecting" role="status" aria-live="polite">
@@ -52,6 +53,7 @@
         <div>
           <div class="me-label">Ваш статус</div>
           <div class="me-name" id="meName"></div>
+          <div id="meRole" class="me-role" hidden></div>
         </div>
         <button id="changeMe" class="link-btn" type="button">Сменить</button>
       </div>
@@ -60,10 +62,13 @@
           <span class="seg-dot" aria-hidden="true"></span><span>Работаю</span>
         </button>
         <button class="seg-btn st-break" type="button" data-status="break" aria-pressed="false">
-          <span class="seg-dot" aria-hidden="true"></span><span>Перерыв</span>
+          <span class="seg-dot" aria-hidden="true"></span><span>На перерыве</span>
         </button>
         <button class="seg-btn st-dayoff" type="button" data-status="dayoff" aria-pressed="false">
           <span class="seg-dot" aria-hidden="true"></span><span>Выходной</span>
+        </button>
+        <button class="seg-btn st-vacation" type="button" data-status="vacation" aria-pressed="false">
+          <span class="seg-dot" aria-hidden="true"></span><span>Отпуск / больной</span>
         </button>
       </div>
     </section>
@@ -129,6 +134,92 @@
           <button id="pinCancel" class="ghost-btn pin-cancel" type="button">Отмена</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <div id="ownerLoginModal" class="overlay" hidden>
+    <div class="chooser-card pin-card" role="dialog" aria-modal="true" aria-labelledby="ownerLoginTitle">
+      <div class="chooser-head">
+        <h2 id="ownerLoginTitle">Вход владельца</h2>
+        <p id="ownerLoginSubtitle">Введите длинный пароль владельца</p>
+      </div>
+      <form id="ownerLoginForm" class="pin-form" novalidate>
+        <label class="pin-field" id="ownerPasswordField" for="ownerPasswordInput">
+          <span class="pin-label">Пароль владельца</span>
+          <input id="ownerPasswordInput" class="pin-input owner-text-input" type="password" autocomplete="current-password" aria-describedby="ownerLoginError">
+        </label>
+        <p id="ownerLoginError" class="pin-error" role="alert" hidden></p>
+        <div class="pin-actions">
+          <button id="ownerLoginSubmit" class="primary-btn pin-submit" type="submit">Войти</button>
+          <button id="ownerLogoutBtn" class="ghost-btn pin-cancel" type="button" hidden>Выйти из режима владельца</button>
+          <button id="ownerLoginCancel" class="ghost-btn pin-cancel" type="button">Закрыть</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="ownerMenu" class="overlay" hidden>
+    <div class="chooser-card action-card" role="dialog" aria-modal="true" aria-labelledby="ownerMenuTitle">
+      <div class="chooser-head">
+        <h2 id="ownerMenuTitle">Сотрудник</h2>
+        <p id="ownerMenuSubtitle"></p>
+      </div>
+      <div class="action-list">
+        <button id="ownerRenameBtn" class="dept-option owner-action" type="button">
+          <span>Изменить имя</span><span class="owner-action-arrow" aria-hidden="true">›</span>
+        </button>
+        <button id="ownerRoleBtn" class="dept-option owner-action" type="button">
+          <span>Изменить роль</span><span class="owner-action-arrow" aria-hidden="true">›</span>
+        </button>
+        <button id="ownerResetPinBtn" class="dept-option owner-action is-danger" type="button">
+          <span>Сбросить PIN</span><span class="owner-action-arrow" aria-hidden="true">›</span>
+        </button>
+      </div>
+      <button id="ownerMenuCancel" class="ghost-btn" type="button">Отмена</button>
+    </div>
+  </div>
+
+  <div id="ownerRenameModal" class="overlay" hidden>
+    <div class="chooser-card pin-card" role="dialog" aria-modal="true" aria-labelledby="ownerRenameTitle">
+      <div class="chooser-head">
+        <h2 id="ownerRenameTitle">Изменить имя</h2>
+        <p id="ownerRenameSubtitle"></p>
+      </div>
+      <form id="ownerRenameForm" class="pin-form" novalidate>
+        <label class="pin-field" for="ownerNameInput">
+          <span class="pin-label">Новое имя</span>
+          <input id="ownerNameInput" class="pin-input owner-text-input" type="text" maxlength="100" autocomplete="off" aria-describedby="ownerRenameError">
+        </label>
+        <p id="ownerRenameError" class="pin-error" role="alert" hidden></p>
+        <div class="pin-actions">
+          <button id="ownerRenameSubmit" class="primary-btn pin-submit" type="submit">Сохранить</button>
+          <button id="ownerRenameCancel" class="ghost-btn pin-cancel" type="button">Отмена</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="ownerRoleModal" class="overlay" hidden>
+    <div class="chooser-card dept-card" role="dialog" aria-modal="true" aria-labelledby="ownerRoleTitle">
+      <div class="chooser-head">
+        <h2 id="ownerRoleTitle">Роль</h2>
+        <p id="ownerRoleSubtitle"></p>
+      </div>
+      <div id="ownerRoleOptions" class="dept-options" aria-label="Роли сотрудников"></div>
+      <button id="ownerRoleCancel" class="ghost-btn" type="button">Отмена</button>
+    </div>
+  </div>
+
+  <div id="ownerConfirmModal" class="overlay" hidden>
+    <div class="chooser-card pin-card" role="dialog" aria-modal="true" aria-labelledby="ownerConfirmTitle">
+      <div class="chooser-head">
+        <h2 id="ownerConfirmTitle">Сбросить PIN?</h2>
+        <p id="ownerConfirmText"></p>
+      </div>
+      <div class="confirm-actions">
+        <button id="ownerConfirmYes" class="primary-btn pin-submit" type="button">Сбросить PIN</button>
+        <button id="ownerConfirmNo" class="ghost-btn pin-cancel" type="button">Отмена</button>
+      </div>
     </div>
   </div>
 

@@ -8,11 +8,23 @@
     working: { label: 'Работаю' },
     break: { label: 'На перерыве' },
     dayoff: { label: 'Выходной' },
-    unknown: { label: 'Не отмечен' },
+    vacation: { label: 'Отпуск / больной' },
   };
-  const PICKABLE = ['working', 'break', 'dayoff'];
-  // Порядок статусов в списке: сначала работают, потом перерыв, выходной, в конце не отмеченные
-  const STATUS_ORDER = { working: 0, break: 1, dayoff: 2, unknown: 3 };
+  const PICKABLE = ['working', 'break', 'dayoff', 'vacation'];
+  // Порядок статусов в списке: работают → перерыв → выходной → отпуск / больной
+  const STATUS_ORDER = { working: 0, break: 1, dayoff: 2, vacation: 3 };
+  const SUMMARY_ITEMS = [
+    { key: 'working', label: 'Работают' },
+    { key: 'break', label: 'На перерыве' },
+    { key: 'dayoff', label: 'Выходные' },
+    { key: 'vacation', label: 'Отпуск / больные' },
+  ];
+  const ROLE = {
+    specialist: { label: 'Специалист' },
+    admin: { label: 'Администратор' },
+  };
+  const ROLE_ORDER = ['specialist', 'admin'];
+
   // Подразделения: код (хранится в базе) -> подпись на экране
   const DEPARTMENT = {
     rm: { label: 'РМ' },
@@ -22,13 +34,23 @@
   };
   const DEPT_ORDER = ['rm', 'em', 'picking', 'receiving'];
   const DEPT_NONE_LABEL = 'Не назначено';
-  const DEPT_RESET_HOUR = 23; // подразделения сбрасываются каждый день в 23:00 по местному времени
+  const OWNER_ACTOR_ID = 0; // department_changed_by = 0 значит «изменил владелец»
+  const RESET_HOUR = 23; // ежедневный сброс в 23:00 по местному времени
   const EMPLOYEE_COUNT = 30;
   const POLL_MS = 15000;
+
   const LS_ME = 'statusApp.employeeId';
+  const LS_SESSION = 'statusApp.employeeSession';
+  const LS_OWNER = 'statusApp.ownerToken';
   const LS_DEMO = 'statusApp.demoData';
   const LS_DEMO_PINS = 'statusApp.demoPins';
-  const EMP_COLUMNS = 'id, name, status, updated_at, department, department_changed_by, department_updated_at';
+  const LS_DEMO_SESSIONS = 'statusApp.demoSessions';
+  const LS_DEMO_OWNER = 'statusApp.demoOwner';
+
+  // Пароль владельца в демо-режиме (в рабочем режиме он задаётся в schema.sql)
+  const DEMO_OWNER_PASSWORD = 'demo12345';
+
+  const EMP_COLUMNS = 'id, name, status, role, updated_at, department, department_changed_by, department_updated_at';
 
   const cfg = window.APP_CONFIG || {};
   const supabaseUrl = String(cfg.SUPABASE_URL || '').trim();
@@ -43,8 +65,11 @@
     demoBanner: document.getElementById('demoBanner'),
     syncPill: document.getElementById('syncPill'),
     syncText: document.getElementById('syncText'),
+    ownerEntry: document.getElementById('ownerEntry'),
+    ownerModeLabel: document.getElementById('ownerModeLabel'),
     meCard: document.getElementById('meCard'),
     meName: document.getElementById('meName'),
+    meRole: document.getElementById('meRole'),
     changeMe: document.getElementById('changeMe'),
     statusPicker: document.getElementById('statusPicker'),
     summary: document.getElementById('summary'),
@@ -72,15 +97,125 @@
     pinError: document.getElementById('pinError'),
     pinSubmit: document.getElementById('pinSubmit'),
     pinCancel: document.getElementById('pinCancel'),
+    ownerLoginModal: document.getElementById('ownerLoginModal'),
+    ownerLoginTitle: document.getElementById('ownerLoginTitle'),
+    ownerLoginSubtitle: document.getElementById('ownerLoginSubtitle'),
+    ownerLoginForm: document.getElementById('ownerLoginForm'),
+    ownerPasswordField: document.getElementById('ownerPasswordField'),
+    ownerPasswordInput: document.getElementById('ownerPasswordInput'),
+    ownerLoginError: document.getElementById('ownerLoginError'),
+    ownerLoginSubmit: document.getElementById('ownerLoginSubmit'),
+    ownerLogoutBtn: document.getElementById('ownerLogoutBtn'),
+    ownerLoginCancel: document.getElementById('ownerLoginCancel'),
+    ownerMenu: document.getElementById('ownerMenu'),
+    ownerMenuTitle: document.getElementById('ownerMenuTitle'),
+    ownerMenuSubtitle: document.getElementById('ownerMenuSubtitle'),
+    ownerRenameBtn: document.getElementById('ownerRenameBtn'),
+    ownerRoleBtn: document.getElementById('ownerRoleBtn'),
+    ownerResetPinBtn: document.getElementById('ownerResetPinBtn'),
+    ownerMenuCancel: document.getElementById('ownerMenuCancel'),
+    ownerRenameModal: document.getElementById('ownerRenameModal'),
+    ownerRenameTitle: document.getElementById('ownerRenameTitle'),
+    ownerRenameSubtitle: document.getElementById('ownerRenameSubtitle'),
+    ownerRenameForm: document.getElementById('ownerRenameForm'),
+    ownerNameInput: document.getElementById('ownerNameInput'),
+    ownerRenameError: document.getElementById('ownerRenameError'),
+    ownerRenameSubmit: document.getElementById('ownerRenameSubmit'),
+    ownerRenameCancel: document.getElementById('ownerRenameCancel'),
+    ownerRoleModal: document.getElementById('ownerRoleModal'),
+    ownerRoleTitle: document.getElementById('ownerRoleTitle'),
+    ownerRoleSubtitle: document.getElementById('ownerRoleSubtitle'),
+    ownerRoleOptions: document.getElementById('ownerRoleOptions'),
+    ownerRoleCancel: document.getElementById('ownerRoleCancel'),
+    ownerConfirmModal: document.getElementById('ownerConfirmModal'),
+    ownerConfirmTitle: document.getElementById('ownerConfirmTitle'),
+    ownerConfirmText: document.getElementById('ownerConfirmText'),
+    ownerConfirmYes: document.getElementById('ownerConfirmYes'),
+    ownerConfirmNo: document.getElementById('ownerConfirmNo'),
     toast: document.getElementById('toast'),
   };
 
+  // ---------- localStorage ----------
+
+  function lsGet(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function lsSet(key, value) {
+    try {
+      if (value == null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    } catch (e) {
+      /* localStorage может быть недоступен — не страшно */
+    }
+  }
+
+  function readStoredMe() {
+    const raw = lsGet(LS_ME);
+    const id = raw ? Number(raw) : NaN;
+    return Number.isInteger(id) && id > 0 ? id : null;
+  }
+
+  function storeMe(id) {
+    lsSet(LS_ME, id == null ? null : String(id));
+  }
+
+  function readStoredSession() {
+    try {
+      const raw = JSON.parse(lsGet(LS_SESSION) || 'null');
+      const employeeId = raw ? Number(raw.employeeId) : NaN;
+      const token = raw && typeof raw.token === 'string' ? raw.token : '';
+      if (Number.isInteger(employeeId) && employeeId > 0 && token) return { employeeId, token };
+    } catch (e) {
+      /* ignore */
+    }
+    return null;
+  }
+
+  function writeStoredSession(session) {
+    if (!session || !session.token) lsSet(LS_SESSION, null);
+    else lsSet(LS_SESSION, JSON.stringify({ employeeId: session.employeeId, token: session.token }));
+  }
+
+  function readStoredOwner() {
+    const token = lsGet(LS_OWNER);
+    return typeof token === 'string' && token ? token : null;
+  }
+
+  function writeStoredOwner(token) {
+    lsSet(LS_OWNER, token || null);
+  }
+
+  function randomToken(prefix) {
+    const bytes = new Uint8Array(24);
+    if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    let hex = '';
+    for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+    return prefix + '-' + hex;
+  }
+
   // ---------- Состояние ----------
+
+  const initialSession = readStoredSession();
+  const initialOwnerToken = readStoredOwner();
 
   const state = {
     mode: useSupabase ? 'supabase' : 'demo',
     employees: [],
     meId: readStoredMe(),
+    // Сессия выбранного сотрудника: { employeeId, token } или null
+    session: initialSession,
+    // Режим владельца на этом устройстве (не привязан к выбранному сотруднику)
+    owner: Boolean(initialOwnerToken),
+    ownerToken: initialOwnerToken,
     filter: null, // статус, по которому отфильтрован список (null — показывать всех)
     loading: true,
     loadError: null,
@@ -96,64 +231,76 @@
     pinBusy: false,
     pinOnSuccess: null,
     pinOnCancel: null,
+    ownerTarget: null, // id сотрудника, с которым работает владелец
+    ownerBusy: false, // идёт запрос из окна владельца
   };
 
   let realtimeStarted = false;
   let pollingStarted = false;
   let toastTimer = null;
-  let deptResetTimer = null;
-  let resettingDepartments = false;
+  let resetTimer = null;
+  let resettingDaily = false;
   let checkingChoice = false;
-  let checkingStoredPin = false;
-  let pinWarned = false;
+  let checkingStoredSession = false;
+  let ownerCheckPromise = null;
   // id сотрудников, для которых изменение подразделения ещё сохраняется (оптимистичное обновление)
   const deptSaving = new Set();
 
-  function readStoredMe() {
-    try {
-      const raw = localStorage.getItem(LS_ME);
-      const id = raw ? Number(raw) : NaN;
-      return Number.isInteger(id) && id > 0 ? id : null;
-    } catch (e) {
-      return null;
-    }
+  // Токен выбранного сотрудника (только если сессия принадлежит ему)
+  function employeeToken() {
+    const s = state.session;
+    return s && s.employeeId === state.meId && s.token ? s.token : null;
   }
 
-  function storeMe(id) {
-    try {
-      if (id == null) localStorage.removeItem(LS_ME);
-      else localStorage.setItem(LS_ME, String(id));
-    } catch (e) {
-      /* localStorage может быть недоступен — не страшно */
-    }
+  function setEmployeeSession(empId, token) {
+    state.session = { employeeId: empId, token };
+    writeStoredSession(state.session);
+  }
+
+  function clearEmployeeSession() {
+    state.session = null;
+    writeStoredSession(null);
+  }
+
+  // ---------- Нормализация и статусы ----------
+
+  function normalizeChangedBy(raw) {
+    if (raw === null || raw === undefined || raw === '') return null;
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= 0 ? n : null;
   }
 
   function normalizeEmployee(row) {
     const id = Number(row && row.id);
-    const status = row && STATUS[row.status] ? row.status : 'unknown';
+    const status = row && STATUS[row.status] ? row.status : 'dayoff';
+    const role = row && ROLE[row.role] ? row.role : 'specialist';
     const department = row && DEPARTMENT[row.department] ? row.department : '';
-    const changedBy = Number(row && row.department_changed_by);
     return {
       id,
       name: String((row && row.name) || 'Сотрудник'),
       status,
+      role,
       updated_at: row && row.updated_at ? row.updated_at : null,
       department,
-      department_changed_by: Number.isInteger(changedBy) && changedBy > 0 ? changedBy : null,
+      department_changed_by: normalizeChangedBy(row && row.department_changed_by),
       department_updated_at: row && row.department_updated_at ? row.department_updated_at : null,
     };
   }
 
   function statusClass(status) {
-    return 'st-' + (STATUS[status] ? status : 'unknown');
+    return 'st-' + (STATUS[status] ? status : 'dayoff');
   }
 
   function statusLabel(status) {
-    return (STATUS[status] || STATUS.unknown).label;
+    return (STATUS[status] || STATUS.dayoff).label;
   }
 
   function statusRank(status) {
-    return Object.prototype.hasOwnProperty.call(STATUS_ORDER, status) ? STATUS_ORDER[status] : 3;
+    return Object.prototype.hasOwnProperty.call(STATUS_ORDER, status) ? STATUS_ORDER[status] : STATUS_ORDER.vacation;
+  }
+
+  function roleLabel(role) {
+    return (ROLE[role] || ROLE.specialist).label;
   }
 
   // Сравнение имён по алфавиту; числа внутри имён идут по порядку (№2 раньше №10)
@@ -166,6 +313,20 @@
     return list.slice().sort((a, b) => statusRank(a.status) - statusRank(b.status) || compareNames(a, b));
   }
 
+  function errorText(err) {
+    if (!err) return '';
+    if (typeof err === 'string') return err;
+    return String(err.message || err.details || err.hint || '');
+  }
+
+  function isOwnerSessionError(err) {
+    return /Сессия владельца/i.test(errorText(err));
+  }
+
+  function isEmployeeSessionError(err) {
+    return /Сессия устарела/i.test(errorText(err));
+  }
+
   // ---------- Хранилище: демо-режим (localStorage) ----------
 
   const demoStore = {
@@ -176,7 +337,8 @@
       return Array.from({ length: EMPLOYEE_COUNT }, (_, i) => ({
         id: i + 1,
         name: 'Сотрудник №' + (i + 1),
-        status: 'unknown',
+        status: 'dayoff',
+        role: 'specialist',
         updated_at: null,
         department: '',
         department_changed_by: null,
@@ -187,31 +349,99 @@
     load() {
       let saved = null;
       try {
-        saved = JSON.parse(localStorage.getItem(LS_DEMO) || 'null');
+        saved = JSON.parse(lsGet(LS_DEMO) || 'null');
       } catch (e) {
         saved = null;
       }
       const base = this.defaultList();
       if (!Array.isArray(saved)) return base;
       const byId = new Map(saved.map((e) => [Number(e && e.id), e]));
-      return base.map((b) => normalizeEmployee(Object.assign({}, b, byId.get(b.id) || {}, { name: b.name })));
+      return base.map((b) => normalizeEmployee(Object.assign({}, b, byId.get(b.id) || {})));
+    },
+
+    notify() {
+      if (this.bc) this.bc.postMessage({ type: 'changed' });
     },
 
     save(list) {
-      try {
-        localStorage.setItem(LS_DEMO, JSON.stringify(list));
-      } catch (e) {
-        /* ignore */
-      }
+      lsSet(LS_DEMO, JSON.stringify(list));
+      this.notify();
     },
 
     // PIN-коды в демо-режиме храним только в этом браузере (без синхронизации)
     pins() {
       try {
-        const raw = JSON.parse(localStorage.getItem(LS_DEMO_PINS) || '{}');
+        const raw = JSON.parse(lsGet(LS_DEMO_PINS) || '{}');
         return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
       } catch (e) {
         return {};
+      }
+    },
+
+    savePins(pins) {
+      lsSet(LS_DEMO_PINS, JSON.stringify(pins));
+    },
+
+    sessions() {
+      try {
+        const raw = JSON.parse(lsGet(LS_DEMO_SESSIONS) || '{}');
+        return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+      } catch (e) {
+        return {};
+      }
+    },
+
+    saveSessions(sessions) {
+      if (!sessions || !Object.keys(sessions).length) {
+        lsSet(LS_DEMO_SESSIONS, null);
+        return;
+      }
+      lsSet(LS_DEMO_SESSIONS, JSON.stringify(sessions));
+    },
+
+    newSession(employeeId) {
+      const sessions = this.sessions();
+      const now = Date.now();
+      for (const token of Object.keys(sessions)) {
+        if (timeValue(sessions[token] && sessions[token].expiresAt) <= now) delete sessions[token];
+      }
+      const token = randomToken('emp');
+      sessions[token] = {
+        employeeId,
+        expiresAt: new Date(now + 180 * 24 * 60 * 60 * 1000).toISOString(),
+      };
+      this.saveSessions(sessions);
+      return token;
+    },
+
+    sessionEmployee(token) {
+      if (!token) return null;
+      const sessions = this.sessions();
+      const s = sessions[token];
+      if (!s || timeValue(s.expiresAt) <= Date.now()) return null;
+      const id = Number(s.employeeId);
+      return Number.isInteger(id) && id > 0 ? id : null;
+    },
+
+    // Владелец в демо-режиме
+    ownerSession() {
+      try {
+        const raw = JSON.parse(lsGet(LS_DEMO_OWNER) || 'null');
+        return raw && typeof raw === 'object' ? raw : null;
+      } catch (e) {
+        return null;
+      }
+    },
+
+    isOwnerToken(token) {
+      if (!token) return false;
+      const o = this.ownerSession();
+      return Boolean(o && o.token === token && timeValue(o.expiresAt) > Date.now());
+    },
+
+    requireOwner(token) {
+      if (!this.isOwnerToken(token)) {
+        throw new Error('Сессия владельца истекла. Войдите как владелец заново.');
       }
     },
 
@@ -220,73 +450,169 @@
       return typeof pins[id] === 'string' && /^\d{4}$/.test(pins[id]);
     },
 
-    async setPin(id, pin) {
+    async createPin(id, pin) {
       if (!/^\d{4}$/.test(pin)) throw new Error('PIN должен состоять из 4 цифр');
+      const list = this.load();
+      if (!list.some((e) => e.id === id)) throw new Error('Сотрудник не найден');
       const pins = this.pins();
       if (typeof pins[id] === 'string') throw new Error('PIN уже установлен');
       pins[id] = pin;
-      try {
-        localStorage.setItem(LS_DEMO_PINS, JSON.stringify(pins));
-      } catch (e) {
-        /* ignore */
-      }
-      return true;
+      this.savePins(pins);
+      return this.newSession(id);
     },
 
-    async verifyPin(id, pin) {
+    async loginPin(id, pin) {
+      if (!/^\d{4}$/.test(pin)) return null;
       const pins = this.pins();
-      return typeof pins[id] === 'string' && pins[id] === pin;
+      if (pins[id] !== pin) return null;
+      return this.newSession(id);
     },
 
-    async updateStatus(id, status) {
+    async ownerLogin(password) {
+      if (password !== DEMO_OWNER_PASSWORD) throw new Error('Неверный пароль владельца');
+      const token = randomToken('owner');
+      lsSet(
+        LS_DEMO_OWNER,
+        JSON.stringify({ token, expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() })
+      );
+      return token;
+    },
+
+    async ownerLogout(token) {
+      const o = this.ownerSession();
+      if (o && (!token || o.token === token)) lsSet(LS_DEMO_OWNER, null);
+    },
+
+    async ownerValid(token) {
+      return this.isOwnerToken(token);
+    },
+
+    async setMyStatus(token, status) {
+      if (!PICKABLE.includes(status)) throw new Error('Неизвестный статус');
+      const id = this.sessionEmployee(token);
+      if (id == null) throw new Error('Сессия устарела. Войдите заново.');
       const list = this.load();
       const idx = list.findIndex((e) => e.id === id);
       if (idx === -1) throw new Error('Сотрудник не найден');
       const updated = Object.assign({}, list[idx], { status, updated_at: new Date().toISOString() });
       list[idx] = updated;
       this.save(list);
-      if (this.bc) this.bc.postMessage({ type: 'changed' });
       return updated;
     },
 
-    async updateDepartment(id, department, changedBy) {
+    async setEmployeeDepartment(token, targetId, department) {
+      if (department !== '' && !DEPARTMENT[department]) throw new Error('Неизвестное подразделение');
       const list = this.load();
-      const idx = list.findIndex((e) => e.id === id);
+      let actorId;
+      if (this.isOwnerToken(token)) {
+        actorId = OWNER_ACTOR_ID;
+      } else {
+        const empId = this.sessionEmployee(token);
+        if (empId == null) throw new Error('Сессия устарела. Войдите заново.');
+        const actor = list.find((e) => e.id === empId);
+        if (!actor || actor.role !== 'admin') throw new Error('Недостаточно прав');
+        actorId = empId;
+      }
+      const idx = list.findIndex((e) => e.id === targetId);
       if (idx === -1) throw new Error('Сотрудник не найден');
       const updated = Object.assign({}, list[idx], {
         department,
-        department_changed_by: changedBy,
+        department_changed_by: actorId,
         department_updated_at: new Date().toISOString(),
       });
       list[idx] = updated;
       this.save(list);
-      if (this.bc) this.bc.postMessage({ type: 'changed' });
       return updated;
     },
 
-    // Сброс подразделений, назначенных до cutoffIso (23:00)
-    async resetDepartments(ids, cutoffIso) {
+    // Ежедневный сброс: статусы «Работаю»/«На перерыве» и подразделения,
+    // изменённые не позже cutoffIso (23:00 по местному времени).
+    async resetDaily(token, cutoffIso) {
+      const isOwner = this.isOwnerToken(token);
+      const empId = isOwner ? null : this.sessionEmployee(token);
+      if (!isOwner && empId == null) throw new Error('Сессия устарела. Войдите заново.');
+      const t = timeValue(cutoffIso);
+      if (isNaN(t)) return [];
+      const nowMs = Date.now();
+      const cutoff = Math.min(t, nowMs);
+      const stamp = new Date(nowMs).toISOString();
       const list = this.load();
-      const cutoff = new Date(cutoffIso).getTime();
       const changed = [];
       for (let i = 0; i < list.length; i++) {
         const emp = list[i];
-        if (!ids.includes(emp.id) || !emp.department) continue;
-        const t = timeValue(emp.department_updated_at);
-        if (!isNaN(t) && t > cutoff) continue;
-        const updated = Object.assign({}, emp, {
-          department: '',
-          department_changed_by: null,
-          department_updated_at: new Date().toISOString(),
-        });
-        list[i] = updated;
-        changed.push(updated);
+        let next = emp;
+        let touched = false;
+        if (emp.status === 'working' || emp.status === 'break') {
+          const st = timeValue(emp.updated_at);
+          if (isNaN(st) || st <= cutoff) {
+            next = Object.assign({}, next, { status: 'dayoff', updated_at: stamp });
+            touched = true;
+          }
+        }
+        if (emp.department) {
+          const dt = timeValue(emp.department_updated_at);
+          if (isNaN(dt) || dt <= cutoff) {
+            next = Object.assign({}, next, {
+              department: '',
+              department_changed_by: null,
+              department_updated_at: stamp,
+            });
+            touched = true;
+          }
+        }
+        if (touched) {
+          list[i] = next;
+          changed.push(next);
+        }
       }
-      if (changed.length) {
-        this.save(list);
-        if (this.bc) this.bc.postMessage({ type: 'changed' });
-      }
+      if (changed.length) this.save(list);
       return changed;
+    },
+
+    async renameEmployee(ownerToken, id, name) {
+      this.requireOwner(ownerToken);
+      const vName = String(name || '').trim();
+      if (!vName) throw new Error('Введите имя сотрудника');
+      if (vName.length > 100) throw new Error('Слишком длинное имя');
+      const list = this.load();
+      const idx = list.findIndex((e) => e.id === id);
+      if (idx === -1) throw new Error('Сотрудник не найден');
+      const updated = Object.assign({}, list[idx], { name: vName });
+      list[idx] = updated;
+      this.save(list);
+      return updated;
+    },
+
+    async setRole(ownerToken, id, role) {
+      this.requireOwner(ownerToken);
+      if (!ROLE[role]) throw new Error('Неизвестная роль');
+      const list = this.load();
+      const idx = list.findIndex((e) => e.id === id);
+      if (idx === -1) throw new Error('Сотрудник не найден');
+      const updated = Object.assign({}, list[idx], { role });
+      list[idx] = updated;
+      this.save(list);
+      return updated;
+    },
+
+    async resetPin(ownerToken, id) {
+      this.requireOwner(ownerToken);
+      const list = this.load();
+      if (!list.some((e) => e.id === id)) throw new Error('Сотрудник не найден');
+      const pins = this.pins();
+      if (Object.prototype.hasOwnProperty.call(pins, id)) {
+        delete pins[id];
+        this.savePins(pins);
+      }
+      const sessions = this.sessions();
+      let sessionsChanged = false;
+      for (const token of Object.keys(sessions)) {
+        if (Number(sessions[token] && sessions[token].employeeId) === id) {
+          delete sessions[token];
+          sessionsChanged = true;
+        }
+      }
+      if (sessionsChanged) this.saveSessions(sessions);
     },
 
     subscribe(onChange) {
@@ -314,6 +640,12 @@
       });
     },
 
+    async rpc(name, params) {
+      const { data, error } = await this.client.rpc(name, params);
+      if (error) throw error;
+      return data;
+    },
+
     async load() {
       const { data, error } = await this.client
         .from('employees')
@@ -323,58 +655,76 @@
       return (data || []).map(normalizeEmployee);
     },
 
-    async updateStatus(id, status) {
-      const { data, error } = await this.client
-        .from('employees')
-        .update({ status })
-        .eq('id', id)
-        .select(EMP_COLUMNS)
-        .single();
-      if (error) throw error;
-      return normalizeEmployee(data);
-    },
-
-    // department_updated_at проставляет триггер в базе (серверное время)
-    async updateDepartment(id, department, changedBy) {
-      const { data, error } = await this.client
-        .from('employees')
-        .update({ department, department_changed_by: changedBy })
-        .eq('id', id)
-        .select(EMP_COLUMNS)
-        .single();
-      if (error) throw error;
-      return normalizeEmployee(data);
-    },
-
-    // Сбрасываем только те строки, где подразделение всё ещё старое (защита от гонок)
-    async resetDepartments(ids, cutoffIso) {
-      const { data, error } = await this.client
-        .from('employees')
-        .update({ department: '', department_changed_by: null })
-        .in('id', ids)
-        .lte('department_updated_at', cutoffIso)
-        .select(EMP_COLUMNS);
-      if (error) throw error;
-      return (data || []).map(normalizeEmployee);
-    },
-
-    // PIN хранится только как хеш в защищённой таблице; доступ — через RPC-функции
     async hasPin(id) {
-      const { data, error } = await this.client.rpc('employee_has_pin', { p_employee_id: id });
-      if (error) throw error;
-      return Boolean(data);
+      return Boolean(await this.rpc('employee_has_pin', { p_employee_id: id }));
     },
 
-    async setPin(id, pin) {
-      const { data, error } = await this.client.rpc('set_employee_pin', { p_employee_id: id, p_pin: pin });
-      if (error) throw error;
-      return Boolean(data);
+    async createPin(id, pin) {
+      return this.rpc('create_employee_pin', { p_employee_id: id, p_pin: pin });
     },
 
-    async verifyPin(id, pin) {
-      const { data, error } = await this.client.rpc('verify_employee_pin', { p_employee_id: id, p_pin: pin });
-      if (error) throw error;
-      return Boolean(data);
+    async loginPin(id, pin) {
+      return this.rpc('login_employee', { p_employee_id: id, p_pin: pin });
+    },
+
+    async sessionEmployee(token) {
+      const id = await this.rpc('employee_session_employee', { p_token: token });
+      return id == null ? null : Number(id);
+    },
+
+    async ownerLogin(password) {
+      return this.rpc('owner_login', { p_password: password });
+    },
+
+    async ownerLogout(token) {
+      await this.rpc('owner_logout', { p_token: token });
+    },
+
+    async ownerValid(token) {
+      return Boolean(await this.rpc('owner_session_valid', { p_token: token }));
+    },
+
+    // Статус меняется только через защищённую функцию: она проверяет токен устройства
+    async setMyStatus(token, status) {
+      const data = await this.rpc('set_my_status', { p_token: token, p_status: status });
+      return normalizeEmployee(data);
+    },
+
+    // Подразделение: администратор (по токену сотрудника) или владелец (по токену владельца)
+    async setEmployeeDepartment(token, targetId, department) {
+      const data = await this.rpc('set_employee_department', {
+        p_token: token,
+        p_target_id: targetId,
+        p_department: department,
+      });
+      return normalizeEmployee(data);
+    },
+
+    async resetDaily(token, cutoffIso) {
+      const data = await this.rpc('reset_daily', { p_token: token, p_cutoff: cutoffIso });
+      return Array.isArray(data) ? data.map(normalizeEmployee) : [];
+    },
+
+    async renameEmployee(ownerToken, id, name) {
+      const data = await this.rpc('owner_rename_employee', {
+        p_owner_token: ownerToken,
+        p_employee_id: id,
+        p_name: name,
+      });
+      return normalizeEmployee(data);
+    },
+
+    async setRole(ownerToken, id, role) {
+      const data = await this.rpc('owner_set_role', {
+        p_owner_token: ownerToken,
+        p_employee_id: id,
+        p_role: role,
+      });
+      return normalizeEmployee(data);
+    },
+
+    async resetPin(ownerToken, id) {
+      await this.rpc('owner_reset_pin', { p_owner_token: ownerToken, p_employee_id: id });
     },
 
     subscribe(onRowChange, onStatusChange) {
@@ -428,7 +778,7 @@
   // Самое последнее наступление 23:00 (по местному времени) не позже now
   function lastResetTime(now) {
     const d = new Date(now.getTime());
-    d.setHours(DEPT_RESET_HOUR, 0, 0, 0);
+    d.setHours(RESET_HOUR, 0, 0, 0);
     if (now.getTime() < d.getTime()) d.setDate(d.getDate() - 1);
     return d;
   }
@@ -436,7 +786,7 @@
   // Следующее наступление 23:00 строго позже now
   function nextResetTime(now) {
     const d = new Date(now.getTime());
-    d.setHours(DEPT_RESET_HOUR, 0, 0, 0);
+    d.setHours(RESET_HOUR, 0, 0, 0);
     if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
     return d;
   }
@@ -446,7 +796,7 @@
     if (!emp.department) return false;
     if (deptSaving.has(emp.id)) return false;
     const t = timeValue(emp.department_updated_at);
-    if (isNaN(t)) return false;
+    if (isNaN(t)) return true;
     return t <= lastResetTime(now || new Date()).getTime();
   }
 
@@ -454,7 +804,7 @@
   // Если подразделение сняли вручную, автор изменения сохраняется; после автосброса в 23:00 — нет.
   function effectiveDepartment(emp, now) {
     if (isDeptExpired(emp, now)) return { code: '', changedBy: null };
-    return { code: emp.department || '', changedBy: emp.department_changed_by || null };
+    return { code: emp.department || '', changedBy: emp.department_changed_by == null ? null : emp.department_changed_by };
   }
 
   function deptLabel(code) {
@@ -466,13 +816,39 @@
     return emp ? emp.name : 'Сотрудник';
   }
 
+  // Подпись автора изменения подразделения: id 0 — владелец
+  function actorName(id) {
+    if (id === OWNER_ACTOR_ID) return 'владелец';
+    return employeeNameById(id);
+  }
+
+  function safeFocus(node, select) {
+    if (!node) return;
+    try {
+      node.focus({ preventScroll: true });
+      if (select && typeof node.select === 'function') node.select();
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
   // ---------- Отрисовка ----------
 
   function renderAll() {
+    renderOwnerIndicator();
     renderMe();
     renderSummary();
     renderList();
     renderSync();
+  }
+
+  function renderOwnerIndicator() {
+    const on = Boolean(state.owner);
+    el.ownerModeLabel.hidden = !on;
+    el.ownerEntry.classList.toggle('is-owner', on);
+    el.ownerEntry.setAttribute('aria-pressed', on ? 'true' : 'false');
+    el.ownerEntry.setAttribute('aria-label', on ? 'Режим владельца включён. Нажмите, чтобы выйти' : 'Вход владельца');
+    el.ownerEntry.title = on ? 'Режим владельца — нажмите, чтобы выйти' : 'Вход владельца';
   }
 
   function renderSync() {
@@ -509,6 +885,9 @@
     }
     el.meCard.hidden = false;
     el.meName.textContent = me.name;
+    el.meRole.textContent = roleLabel(me.role);
+    el.meRole.classList.toggle('is-admin', me.role === 'admin');
+    el.meRole.hidden = false;
     el.statusPicker.querySelectorAll('.seg-btn').forEach((btn) => {
       const active = btn.dataset.status === me.status;
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
@@ -521,19 +900,13 @@
       el.summary.hidden = true;
       return;
     }
-    const counts = { working: 0, break: 0, dayoff: 0, unknown: 0 };
+    const counts = { working: 0, break: 0, dayoff: 0, vacation: 0 };
     for (const emp of state.employees) {
       counts[emp.status] = (counts[emp.status] || 0) + 1;
     }
-    const items = [
-      { key: 'working', label: 'Работают' },
-      { key: 'break', label: 'На перерыве' },
-      { key: 'dayoff', label: 'Выходные' },
-    ];
-    if (counts.unknown > 0) items.push({ key: 'unknown', label: 'Не отмечены' });
 
     el.summary.replaceChildren();
-    for (const item of items) {
+    for (const item of SUMMARY_ITEMS) {
       const active = state.filter === item.key;
       const total = counts[item.key] || 0;
 
@@ -597,15 +970,18 @@
     pill.dataset.dept = dept.code;
     pill.textContent = deptLabel(dept.code);
     pill.disabled = deptSaving.has(emp.id);
-    pill.setAttribute('aria-label', 'Подразделение сотрудника ' + emp.name + ': ' + deptLabel(dept.code) + '. Нажмите, чтобы изменить');
+    pill.setAttribute(
+      'aria-label',
+      'Подразделение сотрудника ' + emp.name + ': ' + deptLabel(dept.code) + '. Нажмите, чтобы изменить'
+    );
     pill.title = 'Изменить подразделение';
     pill.addEventListener('click', () => openDeptChooser(emp.id));
     wrap.appendChild(pill);
 
-    if (dept.changedBy) {
+    if (dept.changedBy != null) {
       const by = document.createElement('span');
       by.className = 'dept-by';
-      by.textContent = 'изменил ' + employeeNameById(dept.changedBy);
+      by.textContent = 'изменил ' + actorName(dept.changedBy);
       wrap.appendChild(by);
     }
     return wrap;
@@ -697,20 +1073,33 @@
       const main = document.createElement('span');
       main.className = 'emp-main';
 
-      const name = document.createElement('span');
+      const idBox = document.createElement('span');
+      idBox.className = 'emp-id';
+
+      // Имя — кнопка: у владельца открывает меню действий, у остальных — «Недостаточно прав»
+      const name = document.createElement('button');
+      name.type = 'button';
       name.className = 'emp-name';
+      name.title = state.owner ? 'Действия владельца' : 'Нажмите, чтобы изменить данные';
+      name.setAttribute('aria-label', 'Сотрудник: ' + emp.name + '. Нажмите для действий');
+      name.addEventListener('click', () => handleNameClick(emp.id));
       const nameText = document.createElement('span');
       nameText.className = 'emp-name-text';
       nameText.textContent = emp.name;
       name.appendChild(nameText);
 
-      main.append(name, buildDeptBlock(emp));
+      const role = document.createElement('span');
+      role.className = 'emp-role' + (emp.role === 'admin' ? ' is-admin' : '');
+      role.textContent = roleLabel(emp.role);
+
+      idBox.append(name, role);
+      main.append(idBox, buildDeptBlock(emp));
 
       const side = document.createElement('span');
       side.className = 'emp-side';
       side.appendChild(buildBadge(emp.status));
 
-      const timeText = emp.status === 'unknown' ? '' : formatTime(emp.updated_at);
+      const timeText = formatTime(emp.updated_at);
       const meta = document.createElement('span');
       meta.className = 'emp-meta';
       if (timeText) {
@@ -732,6 +1121,25 @@
       frag.appendChild(li);
     }
     el.employeeList.replaceChildren(frag);
+  }
+
+  // ---------- Модальные окна ----------
+
+  function anyModalOpen() {
+    return (
+      state.chooserOpen ||
+      !el.deptChooser.hidden ||
+      !el.pinModal.hidden ||
+      !el.ownerLoginModal.hidden ||
+      !el.ownerMenu.hidden ||
+      !el.ownerRenameModal.hidden ||
+      !el.ownerRoleModal.hidden ||
+      !el.ownerConfirmModal.hidden
+    );
+  }
+
+  function syncBodyModal() {
+    document.body.classList.toggle('modal-open', anyModalOpen());
   }
 
   // ---------- Выбор сотрудника ----------
@@ -777,11 +1185,6 @@
     el.chooserList.replaceChildren(frag);
   }
 
-  function syncBodyModal() {
-    const anyOpen = state.chooserOpen || !el.deptChooser.hidden || !el.pinModal.hidden;
-    document.body.classList.toggle('modal-open', anyOpen);
-  }
-
   function openChooser(canCancel) {
     if (!state.employees.length) return;
     state.chooserOpen = true;
@@ -800,7 +1203,7 @@
 
     if (window.matchMedia && window.matchMedia('(pointer: fine)').matches) {
       setTimeout(() => {
-        if (state.chooserOpen) el.chooserSearch.focus();
+        if (state.chooserOpen) safeFocus(el.chooserSearch);
       }, 30);
     }
   }
@@ -809,16 +1212,10 @@
     state.chooserOpen = false;
     el.chooser.hidden = true;
     syncBodyModal();
-    if (state.meId != null) {
-      try {
-        el.changeMe.focus({ preventScroll: true });
-      } catch (e) {
-        /* ignore */
-      }
-    }
+    if (state.meId != null) safeFocus(el.changeMe);
   }
 
-  // ---------- PIN-код ----------
+  // ---------- PIN-код и вход сотрудника ----------
 
   function hidePinError() {
     el.pinError.hidden = true;
@@ -831,16 +1228,25 @@
   }
 
   function focusPinInput() {
-    try {
-      el.pinInput.focus({ preventScroll: true });
-    } catch (e) {
-      /* ignore */
-    }
+    safeFocus(el.pinInput);
   }
 
   function sanitizePinField(input) {
     const digits = input.value.replace(/\D/g, '').slice(0, 4);
     if (input.value !== digits) input.value = digits;
+  }
+
+  function fillPinModal(mode, targetId) {
+    const emp = state.employees.find((e) => e.id === targetId);
+    const setup = mode === 'setup';
+    state.pinMode = mode;
+    el.pinTitle.textContent = setup ? 'Придумайте PIN' : 'Введите PIN';
+    el.pinSubtitle.textContent = (emp ? emp.name : 'Сотрудник') + (setup
+      ? ' · 4 цифры для входа с другого устройства'
+      : ' · введите ваш PIN из 4 цифр');
+    el.pinInputLabel.textContent = setup ? 'PIN из 4 цифр' : 'PIN-код';
+    el.pinRepeatWrap.hidden = !setup;
+    el.pinSubmit.textContent = setup ? 'Сохранить PIN' : 'Войти';
   }
 
   function setPinBusy(busy) {
@@ -849,34 +1255,23 @@
     el.pinRepeat.disabled = busy;
     el.pinSubmit.disabled = busy;
     el.pinCancel.disabled = busy;
-    if (busy) {
-      el.pinSubmit.textContent = state.pinMode === 'setup' ? 'Сохраняем…' : 'Проверяем…';
-    } else {
-      el.pinSubmit.textContent = state.pinMode === 'setup' ? 'Сохранить PIN' : 'Войти';
-    }
+    if (busy) el.pinSubmit.textContent = state.pinMode === 'setup' ? 'Сохраняем…' : 'Проверяем…';
+    else el.pinSubmit.textContent = state.pinMode === 'setup' ? 'Сохранить PIN' : 'Войти';
   }
 
   function openPinModal(opts) {
     const emp = state.employees.find((e) => e.id === opts.targetId);
     if (!emp) return;
     state.pinTarget = opts.targetId;
-    state.pinMode = opts.mode;
     state.pinOnSuccess = opts.onSuccess || null;
     state.pinOnCancel = opts.onCancel || null;
     state.pinBusy = false;
 
-    const setup = opts.mode === 'setup';
-    el.pinTitle.textContent = setup ? 'Придумайте PIN' : 'Введите PIN';
-    el.pinSubtitle.textContent = setup
-      ? emp.name + ' · 4 цифры для входа с другого устройства'
-      : emp.name + ' · введите ваш PIN из 4 цифр';
-    el.pinInputLabel.textContent = setup ? 'PIN из 4 цифр' : 'PIN-код';
-    el.pinRepeatWrap.hidden = !setup;
+    fillPinModal(opts.mode, opts.targetId);
     el.pinInput.disabled = false;
     el.pinRepeat.disabled = false;
     el.pinSubmit.disabled = false;
     el.pinCancel.disabled = false;
-    el.pinSubmit.textContent = setup ? 'Сохранить PIN' : 'Войти';
     el.pinInput.value = '';
     el.pinRepeat.value = '';
     hidePinError();
@@ -914,14 +1309,14 @@
     if (onCancel) onCancel();
     else if (state.chooserOpen) {
       setTimeout(() => {
-        if (state.chooserOpen && el.pinModal.hidden) el.chooserSearch.focus();
+        if (state.chooserOpen && el.pinModal.hidden) safeFocus(el.chooserSearch);
       }, 30);
     }
   }
 
   function pinErrorMessage(err, mode) {
-    const raw = String((err && err.message) || '');
-    if (raw.indexOf('уже установлен') !== -1) {
+    const raw = errorText(err);
+    if (/уже установлен/i.test(raw)) {
       return 'PIN для этого сотрудника уже установлен. Закройте окно и попробуйте войти ещё раз.';
     }
     if (mode === 'setup') {
@@ -946,21 +1341,13 @@
       const repeat = el.pinRepeat.value.trim();
       if (!/^\d{4}$/.test(repeat)) {
         showPinError('Повторите PIN — тоже 4 цифры');
-        try {
-          el.pinRepeat.focus({ preventScroll: true });
-        } catch (e) {
-          /* ignore */
-        }
+        safeFocus(el.pinRepeat);
         return;
       }
       if (pin !== repeat) {
         showPinError('PIN не совпал. Попробуйте ещё раз');
         el.pinRepeat.value = '';
-        try {
-          el.pinRepeat.focus({ preventScroll: true });
-        } catch (e) {
-          /* ignore */
-        }
+        safeFocus(el.pinRepeat);
         return;
       }
     }
@@ -969,11 +1356,12 @@
     setPinBusy(true);
 
     try {
+      let token;
       if (mode === 'setup') {
-        await store.setPin(targetId, pin);
+        token = await store.createPin(targetId, pin);
       } else {
-        const ok = await store.verifyPin(targetId, pin);
-        if (!ok) {
+        token = await store.loginPin(targetId, pin);
+        if (!token) {
           setPinBusy(false);
           showPinError('Неверный PIN. Попробуйте ещё раз');
           el.pinInput.value = '';
@@ -981,15 +1369,29 @@
           return;
         }
       }
+      if (!token) throw new Error('Не удалось войти');
 
       const onSuccess = state.pinOnSuccess;
+      const isNew = mode === 'setup';
+      setEmployeeSession(targetId, token);
       closePinModal();
-      if (onSuccess) onSuccess(targetId);
+      if (onSuccess) onSuccess(targetId, isNew);
+      resetExpired(new Date());
     } catch (err) {
       console.error('Ошибка PIN:', err);
+      // PIN могли успеть установить с другого устройства — переключаемся на ввод PIN
+      if (mode === 'setup' && /уже установлен/i.test(errorText(err))) {
+        fillPinModal('login', targetId);
+        el.pinRepeat.value = '';
+        setPinBusy(false);
+        showPinError('PIN уже установлен ранее. Введите свой PIN.');
+        el.pinInput.value = '';
+        focusPinInput();
+        return;
+      }
       showPinError(pinErrorMessage(err, mode));
     } finally {
-      if (state.pinTarget === targetId) setPinBusy(false);
+      if (state.pinTarget === targetId && state.pinMode === mode) setPinBusy(false);
     }
   }
 
@@ -997,10 +1399,11 @@
     if (checkingChoice) return;
     const emp = state.employees.find((e) => e.id === id);
     if (!emp) return;
-    if (state.meId === id) {
+    if (state.meId === id && employeeToken()) {
       closeChooser();
       return;
     }
+    if (!state.chooserOpen) return;
 
     checkingChoice = true;
     store
@@ -1010,17 +1413,16 @@
         openPinModal({
           mode: hasPin ? 'login' : 'setup',
           targetId: id,
-          onSuccess: (empId) => {
+          onSuccess: (empId, isNew) => {
             const e = state.employees.find((x) => x.id === empId);
             const changed = state.meId !== empId;
             state.meId = empId;
             storeMe(empId);
             closeChooser();
             renderAll();
-            const prefix = hasPin ? '' : 'PIN сохранён. ';
-            if (changed || !hasPin) {
-              toast(prefix + (e ? 'Вы выбрали: ' + e.name : 'Вы вошли'), 2600);
-            }
+            const prefix = isNew ? 'PIN сохранён. ' : '';
+            const tail = changed ? (e ? 'Вы выбрали: ' + e.name : 'Вы вошли') : 'Вход выполнен';
+            toast(prefix + tail, 2600);
             window.scrollTo({ top: 0, behavior: 'smooth' });
           },
         });
@@ -1035,42 +1437,60 @@
   }
 
   function logoutAndChoose() {
+    clearEmployeeSession();
     state.meId = null;
     storeMe(null);
     renderAll();
     openChooser(false);
   }
 
-  // Если сотрудник уже выбран на этом устройстве, но PIN ещё не установлен —
-  // после обновления приложения один раз просим придумать PIN.
-  async function ensureStoredMePin() {
-    if (checkingStoredPin || state.loading || state.loadError) return;
+  function handleEmployeeSessionExpired(message) {
+    clearEmployeeSession();
+    renderAll();
+    if (message) toast(message, 3200);
+    if (state.meId == null) {
+      if (!state.chooserOpen) openChooser(false);
+      return;
+    }
+    if (!state.chooserOpen && el.pinModal.hidden) ensureStoredMeSession();
+  }
+
+  // Если сотрудник уже выбран на устройстве, проверяем сохранённый токен.
+  // Нет токена или он устарел — просим ввести PIN (или придумать новый, если PIN сброшен).
+  async function ensureStoredMeSession() {
+    if (checkingStoredSession || state.loading || state.loadError) return;
     if (state.meId == null || state.chooserOpen || !el.pinModal.hidden) return;
     const id = state.meId;
 
-    checkingStoredPin = true;
+    checkingStoredSession = true;
     try {
+      const token = employeeToken();
+      if (token) {
+        const empId = await store.sessionEmployee(token);
+        if (state.meId !== id) return;
+        if (Number(empId) === id) return; // сессия действительна
+        clearEmployeeSession();
+        renderAll();
+      }
+      if (state.meId !== id || state.chooserOpen || !el.pinModal.hidden) return;
+
       const hasPin = await store.hasPin(id);
       if (state.meId !== id || state.chooserOpen || !el.pinModal.hidden) return;
-      if (hasPin) return;
       openPinModal({
-        mode: 'setup',
+        mode: hasPin ? 'login' : 'setup',
         targetId: id,
         onSuccess: () => {
-          toast('PIN сохранён', 2200);
+          toast('Вход выполнен', 2200);
         },
         onCancel: () => {
           if (state.meId === id) logoutAndChoose();
         },
       });
     } catch (err) {
-      console.warn('Не удалось проверить PIN при запуске:', err);
-      if (!pinWarned) {
-        pinWarned = true;
-        toast('Не удалось проверить PIN. Убедитесь, что migration_pin.sql выполнен в Supabase.', 4200);
-      }
+      console.warn('Не удалось проверить вход при запуске:', err);
+      toast('Не удалось проверить вход. Проверьте интернет и попробуйте ещё раз.');
     } finally {
-      checkingStoredPin = false;
+      checkingStoredSession = false;
     }
   }
 
@@ -1081,11 +1501,494 @@
   }
 
   function validateMe() {
+    if (state.session && (state.meId == null || state.session.employeeId !== state.meId)) {
+      clearEmployeeSession();
+    }
     if (state.meId == null) return;
     const exists = state.employees.some((e) => e.id === state.meId);
     if (!exists) {
       state.meId = null;
       storeMe(null);
+      clearEmployeeSession();
+    }
+  }
+
+  // ---------- Режим владельца ----------
+
+  function hideOwnerLoginError() {
+    el.ownerLoginError.hidden = true;
+    el.ownerLoginError.textContent = '';
+  }
+
+  function showOwnerLoginError(message) {
+    el.ownerLoginError.textContent = message;
+    el.ownerLoginError.hidden = false;
+  }
+
+  function hideOwnerRenameError() {
+    el.ownerRenameError.hidden = true;
+    el.ownerRenameError.textContent = '';
+  }
+
+  function showOwnerRenameError(message) {
+    el.ownerRenameError.textContent = message;
+    el.ownerRenameError.hidden = false;
+  }
+
+  function setOwnerLoginBusy(busy) {
+    state.ownerBusy = busy;
+    el.ownerPasswordInput.disabled = busy;
+    el.ownerLoginSubmit.disabled = busy;
+    el.ownerLogoutBtn.disabled = busy;
+    el.ownerLoginCancel.disabled = busy;
+    el.ownerLoginSubmit.textContent = busy ? 'Проверяем…' : 'Войти';
+    el.ownerLogoutBtn.textContent = busy ? 'Выходим…' : 'Выйти из режима владельца';
+  }
+
+  function fillOwnerDialog() {
+    const active = Boolean(state.owner);
+    el.ownerLoginTitle.textContent = active ? 'Режим владельца' : 'Вход владельца';
+    el.ownerLoginSubtitle.textContent = active
+      ? 'На этом устройстве доступны действия владельца: изменение имён, ролей, PIN и подразделений.'
+      : state.mode === 'demo'
+        ? 'Демо-режим: пароль владельца — ' + DEMO_OWNER_PASSWORD
+        : 'Введите длинный пароль владельца';
+    el.ownerPasswordField.hidden = active;
+    el.ownerLoginSubmit.hidden = active;
+    el.ownerLogoutBtn.hidden = !active;
+    el.ownerLoginCancel.textContent = 'Закрыть';
+  }
+
+  function openOwnerDialog() {
+    hideOwnerLoginError();
+    el.ownerPasswordInput.value = '';
+    state.ownerBusy = false;
+    fillOwnerDialog();
+    setOwnerLoginBusy(false);
+    el.ownerLoginModal.hidden = false;
+    syncBodyModal();
+    if (!state.owner) {
+      setTimeout(() => {
+        if (!el.ownerLoginModal.hidden) safeFocus(el.ownerPasswordInput);
+      }, 30);
+    }
+  }
+
+  function closeOwnerLoginModal() {
+    if (state.ownerBusy) return;
+    el.ownerLoginModal.hidden = true;
+    el.ownerPasswordInput.value = '';
+    hideOwnerLoginError();
+    syncBodyModal();
+  }
+
+  async function onOwnerEntryClick() {
+    if (!state.owner && state.ownerToken) await ensureOwnerSession();
+    openOwnerDialog();
+  }
+
+  // Если открыто окно владельца, обновляем его вид после смены режима
+  function refreshOwnerDialogIfOpen() {
+    if (el.ownerLoginModal.hidden || state.ownerBusy) return;
+    hideOwnerLoginError();
+    fillOwnerDialog();
+    setOwnerLoginBusy(false);
+  }
+
+  function ensureOwnerSession() {
+    if (ownerCheckPromise) return ownerCheckPromise;
+    const token = state.ownerToken;
+    if (!token) {
+      if (state.owner) {
+        state.owner = false;
+        renderAll();
+        refreshOwnerDialogIfOpen();
+      }
+      return Promise.resolve();
+    }
+    ownerCheckPromise = (async () => {
+      try {
+        const ok = await store.ownerValid(token);
+        if (state.ownerToken !== token) return;
+        if (!ok) {
+          state.owner = false;
+          state.ownerToken = null;
+          writeStoredOwner(null);
+          renderAll();
+          refreshOwnerDialogIfOpen();
+        } else if (!state.owner) {
+          state.owner = true;
+          renderAll();
+          refreshOwnerDialogIfOpen();
+        }
+      } catch (err) {
+        console.warn('Не удалось проверить режим владельца:', err);
+      } finally {
+        ownerCheckPromise = null;
+      }
+    })();
+    return ownerCheckPromise;
+  }
+
+  async function submitOwnerLogin() {
+    if (state.owner || state.ownerBusy) return;
+    const password = el.ownerPasswordInput.value;
+    if (!password) {
+      showOwnerLoginError('Введите пароль владельца');
+      safeFocus(el.ownerPasswordInput);
+      return;
+    }
+    hideOwnerLoginError();
+    setOwnerLoginBusy(true);
+    try {
+      const token = await store.ownerLogin(password);
+      if (!token) throw new Error('Не удалось войти');
+      state.ownerToken = token;
+      state.owner = true;
+      writeStoredOwner(token);
+      el.ownerPasswordInput.value = '';
+      setOwnerLoginBusy(false);
+      el.ownerLoginModal.hidden = true;
+      syncBodyModal();
+      renderAll();
+      toast('Режим владельца включён', 2600);
+      resetExpired(new Date());
+    } catch (err) {
+      console.error('Ошибка входа владельца:', err);
+      const raw = errorText(err);
+      let message = 'Не удалось войти. Проверьте интернет и попробуйте ещё раз.';
+      if (/заблокирован|Слишком много попыток/i.test(raw)) message = raw;
+      else if (/Неверный пароль/i.test(raw)) message = 'Неверный пароль владельца';
+      else if (/не настроен/i.test(raw)) message = raw;
+      showOwnerLoginError(message);
+      el.ownerPasswordInput.value = '';
+      setOwnerLoginBusy(false);
+      safeFocus(el.ownerPasswordInput);
+    }
+  }
+
+  async function logoutOwner() {
+    if (state.ownerBusy) return;
+    const token = state.ownerToken;
+    setOwnerLoginBusy(true);
+    try {
+      if (token) await store.ownerLogout(token);
+    } catch (err) {
+      console.warn('Не удалось завершить сессию владельца на сервере:', err);
+    } finally {
+      state.owner = false;
+      state.ownerToken = null;
+      writeStoredOwner(null);
+      setOwnerLoginBusy(false);
+      el.ownerLoginModal.hidden = true;
+      el.ownerPasswordInput.value = '';
+      hideOwnerLoginError();
+      syncBodyModal();
+      renderAll();
+      toast('Режим владельца выключен', 2600);
+    }
+  }
+
+  // Сброс режима владельца на устройстве (истёк срок, пароль изменён в schema.sql и т. п.)
+  function dropOwnerMode(message) {
+    state.owner = false;
+    state.ownerToken = null;
+    state.ownerBusy = false;
+    state.ownerTarget = null;
+    writeStoredOwner(null);
+
+    el.ownerLoginModal.hidden = true;
+    el.ownerMenu.hidden = true;
+    el.ownerRenameModal.hidden = true;
+    el.ownerRoleModal.hidden = true;
+    el.ownerConfirmModal.hidden = true;
+    el.ownerPasswordInput.value = '';
+    el.ownerPasswordInput.disabled = false;
+    el.ownerLoginSubmit.disabled = false;
+    el.ownerLoginSubmit.textContent = 'Войти';
+    el.ownerLogoutBtn.disabled = false;
+    el.ownerLogoutBtn.textContent = 'Выйти из режима владельца';
+    el.ownerLoginCancel.disabled = false;
+    el.ownerNameInput.disabled = false;
+    el.ownerRenameSubmit.disabled = false;
+    el.ownerRenameSubmit.textContent = 'Сохранить';
+    el.ownerRenameCancel.disabled = false;
+    el.ownerRoleOptions.querySelectorAll('button').forEach((btn) => {
+      btn.disabled = false;
+    });
+    el.ownerRoleCancel.disabled = false;
+    el.ownerConfirmYes.disabled = false;
+    el.ownerConfirmYes.textContent = 'Сбросить PIN';
+    el.ownerConfirmNo.disabled = false;
+    hideOwnerLoginError();
+    hideOwnerRenameError();
+
+    syncBodyModal();
+    renderAll();
+    if (message) toast(message, 3600);
+  }
+
+  function setOwnerActionBusy(busy, which) {
+    state.ownerBusy = busy;
+    if (which === 'rename') {
+      el.ownerNameInput.disabled = busy;
+      el.ownerRenameSubmit.disabled = busy;
+      el.ownerRenameCancel.disabled = busy;
+      el.ownerRenameSubmit.textContent = busy ? 'Сохраняем…' : 'Сохранить';
+    } else if (which === 'role') {
+      el.ownerRoleOptions.querySelectorAll('button').forEach((btn) => {
+        btn.disabled = busy;
+      });
+      el.ownerRoleCancel.disabled = busy;
+    } else if (which === 'confirm') {
+      el.ownerConfirmYes.disabled = busy;
+      el.ownerConfirmNo.disabled = busy;
+      el.ownerConfirmYes.textContent = busy ? 'Сбрасываем…' : 'Сбросить PIN';
+    }
+  }
+
+  // Нажатие на имя сотрудника: меню действий только у владельца
+  function handleNameClick(empId) {
+    if (!state.owner) {
+      toast('Недостаточно прав');
+      return;
+    }
+    openOwnerMenu(empId);
+  }
+
+  function openOwnerMenu(empId) {
+    const emp = state.employees.find((e) => e.id === empId);
+    if (!emp) return;
+    state.ownerTarget = empId;
+    state.ownerBusy = false;
+    el.ownerMenuTitle.textContent = emp.name;
+    el.ownerMenuSubtitle.textContent = 'Роль: ' + roleLabel(emp.role);
+    el.ownerMenu.hidden = false;
+    syncBodyModal();
+  }
+
+  function closeOwnerMenu() {
+    el.ownerMenu.hidden = true;
+    state.ownerTarget = null;
+    syncBodyModal();
+  }
+
+  function openOwnerRename(id) {
+    const emp = state.employees.find((e) => e.id === id);
+    if (!emp) return;
+    state.ownerTarget = id;
+    hideOwnerRenameError();
+    el.ownerRenameSubtitle.textContent = 'Сотрудник: ' + emp.name;
+    el.ownerNameInput.value = emp.name;
+    setOwnerActionBusy(false, 'rename');
+    el.ownerRenameModal.hidden = false;
+    syncBodyModal();
+    setTimeout(() => {
+      if (!el.ownerRenameModal.hidden) safeFocus(el.ownerNameInput, true);
+    }, 30);
+  }
+
+  function closeOwnerRename() {
+    if (state.ownerBusy) return;
+    el.ownerRenameModal.hidden = true;
+    state.ownerTarget = null;
+    el.ownerNameInput.value = '';
+    hideOwnerRenameError();
+    syncBodyModal();
+  }
+
+  async function submitOwnerRename() {
+    if (state.ownerBusy) return;
+    const id = state.ownerTarget;
+    if (id == null) return;
+    const emp = state.employees.find((e) => e.id === id);
+    if (!emp) {
+      closeOwnerRename();
+      return;
+    }
+    const name = el.ownerNameInput.value.trim();
+    if (!name) {
+      showOwnerRenameError('Введите имя сотрудника');
+      safeFocus(el.ownerNameInput);
+      return;
+    }
+    if (name.length > 100) {
+      showOwnerRenameError('Слишком длинное имя');
+      safeFocus(el.ownerNameInput);
+      return;
+    }
+    const token = state.ownerToken;
+    if (!token) {
+      dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+      return;
+    }
+
+    hideOwnerRenameError();
+    setOwnerActionBusy(true, 'rename');
+    try {
+      const saved = await store.renameEmployee(token, id, name);
+      setOwnerActionBusy(false, 'rename');
+      el.ownerRenameModal.hidden = true;
+      state.ownerTarget = null;
+      syncBodyModal();
+      applyEmployee(saved || Object.assign({}, emp, { name }));
+      renderAll();
+      toast('Имя изменено', 2400);
+    } catch (err) {
+      console.error('Не удалось изменить имя:', err);
+      if (isOwnerSessionError(err)) {
+        dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+        return;
+      }
+      const raw = errorText(err);
+      setOwnerActionBusy(false, 'rename');
+      showOwnerRenameError(/^(Введите имя|Слишком длинное|Сотрудник не найден)/.test(raw)
+        ? raw
+        : 'Не удалось сохранить имя. Проверьте интернет и попробуйте ещё раз.');
+      safeFocus(el.ownerNameInput);
+    }
+  }
+
+  function openOwnerRole(id) {
+    const emp = state.employees.find((e) => e.id === id);
+    if (!emp) return;
+    state.ownerTarget = id;
+    el.ownerRoleSubtitle.textContent = emp.name + ' · сейчас: ' + roleLabel(emp.role);
+    el.ownerRoleOptions.replaceChildren();
+
+    for (const role of ROLE_ORDER) {
+      const isCurrent = emp.role === role;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'dept-option' + (isCurrent ? ' is-current' : '');
+      btn.dataset.role = role;
+      btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+
+      const label = document.createElement('span');
+      label.className = 'dept-option-label';
+      label.textContent = roleLabel(role);
+
+      const mark = document.createElement('span');
+      mark.className = 'dept-option-mark';
+      mark.setAttribute('aria-hidden', 'true');
+      mark.textContent = isCurrent ? '✓' : '';
+
+      btn.append(label, mark);
+      btn.addEventListener('click', () => setOwnerRole(role));
+      el.ownerRoleOptions.appendChild(btn);
+    }
+
+    setOwnerActionBusy(false, 'role');
+    el.ownerRoleModal.hidden = false;
+    syncBodyModal();
+  }
+
+  function closeOwnerRole() {
+    if (state.ownerBusy) return;
+    el.ownerRoleModal.hidden = true;
+    state.ownerTarget = null;
+    syncBodyModal();
+  }
+
+  async function setOwnerRole(newRole) {
+    if (state.ownerBusy || !ROLE[newRole]) return;
+    const id = state.ownerTarget;
+    if (id == null) return;
+    const emp = state.employees.find((e) => e.id === id);
+    if (!emp) {
+      closeOwnerRole();
+      return;
+    }
+    if (emp.role === newRole) {
+      closeOwnerRole();
+      return;
+    }
+    const token = state.ownerToken;
+    if (!token) {
+      dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+      return;
+    }
+
+    setOwnerActionBusy(true, 'role');
+    try {
+      const saved = await store.setRole(token, id, newRole);
+      setOwnerActionBusy(false, 'role');
+      el.ownerRoleModal.hidden = true;
+      state.ownerTarget = null;
+      syncBodyModal();
+      applyEmployee(saved || Object.assign({}, emp, { role: newRole }));
+      renderAll();
+      toast('Роль изменена: ' + roleLabel(newRole), 2600);
+    } catch (err) {
+      console.error('Не удалось изменить роль:', err);
+      if (isOwnerSessionError(err)) {
+        dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+        return;
+      }
+      setOwnerActionBusy(false, 'role');
+      const raw = errorText(err);
+      toast(/^(Неизвестная роль|Сотрудник не найден)/.test(raw)
+        ? raw
+        : 'Не удалось изменить роль. Проверьте интернет и попробуйте ещё раз.');
+    }
+  }
+
+  function openOwnerConfirm(id) {
+    const emp = state.employees.find((e) => e.id === id);
+    if (!emp) return;
+    state.ownerTarget = id;
+    el.ownerConfirmText.textContent =
+      'Сотрудник «' + emp.name + '» больше не сможет войти по старому PIN. ' +
+      'При следующем входе он придумает новый PIN из 4 цифр.';
+    setOwnerActionBusy(false, 'confirm');
+    el.ownerConfirmModal.hidden = false;
+    syncBodyModal();
+  }
+
+  function closeOwnerConfirm() {
+    if (state.ownerBusy) return;
+    el.ownerConfirmModal.hidden = true;
+    state.ownerTarget = null;
+    syncBodyModal();
+  }
+
+  async function confirmOwnerResetPin() {
+    if (state.ownerBusy) return;
+    const id = state.ownerTarget;
+    if (id == null) return;
+    const token = state.ownerToken;
+    if (!token) {
+      dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+      return;
+    }
+
+    setOwnerActionBusy(true, 'confirm');
+    try {
+      await store.resetPin(token, id);
+      const sameAsMe = state.meId === id;
+      setOwnerActionBusy(false, 'confirm');
+      el.ownerConfirmModal.hidden = true;
+      state.ownerTarget = null;
+      syncBodyModal();
+      if (sameAsMe) {
+        clearEmployeeSession();
+        renderAll();
+        toast('PIN сброшен. Придумайте новый PIN для входа.', 3600);
+        ensureStoredMeSession();
+      } else {
+        toast('PIN сброшен. Сотрудник придумает новый PIN при следующем входе.', 3600);
+      }
+    } catch (err) {
+      console.error('Не удалось сбросить PIN:', err);
+      if (isOwnerSessionError(err)) {
+        dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+        return;
+      }
+      setOwnerActionBusy(false, 'confirm');
+      const raw = errorText(err);
+      toast(/^Сотрудник не найден/.test(raw)
+        ? raw
+        : 'Не удалось сбросить PIN. Проверьте интернет и попробуйте ещё раз.');
     }
   }
 
@@ -1100,11 +2003,13 @@
     return a >= b;
   }
 
-  // Статус и подразделение обновляются независимо: сравниваем их метки времени по отдельности
+  // Статус, роль, имя и подразделение обновляются независимо:
+  // статус и подразделение сравниваем по их меткам времени
   function mergeEmployee(cur, next) {
     if (!cur) return next;
     const out = Object.assign({}, cur);
     if (next.name) out.name = next.name;
+    if (next.role) out.role = next.role;
     if (newerOrEqual(next.updated_at, cur.updated_at)) {
       out.status = next.status;
       out.updated_at = next.updated_at;
@@ -1119,7 +2024,9 @@
   }
 
   function applyEmployee(row) {
+    if (!row) return;
     const emp = normalizeEmployee(row);
+    if (!Number.isInteger(emp.id) || emp.id <= 0) return;
     const idx = state.employees.findIndex((e) => e.id === emp.id);
     if (idx === -1) return;
     state.employees[idx] = mergeEmployee(state.employees[idx], emp);
@@ -1134,6 +2041,12 @@
     const prev = state.employees[idx];
     if (prev.status === status) return;
 
+    const token = employeeToken();
+    if (!token) {
+      handleEmployeeSessionExpired('Сессия устарела. Войдите заново.');
+      return;
+    }
+
     state.saving = true;
     state.employees[idx] = Object.assign({}, prev, { status });
     renderMe();
@@ -1141,7 +2054,7 @@
     renderList();
 
     try {
-      const saved = await store.updateStatus(prev.id, status);
+      const saved = await store.setMyStatus(token, status);
       applyEmployee(saved);
     } catch (err) {
       console.error('Не удалось сохранить статус:', err);
@@ -1149,6 +2062,14 @@
       // Откатываем, только если более свежие данные не успели прийти (например, через Realtime).
       if (i !== -1 && state.employees[i].status === status && state.employees[i].updated_at === prev.updated_at) {
         state.employees[i] = prev;
+      }
+      if (isEmployeeSessionError(err)) {
+        state.saving = false;
+        renderMe();
+        renderSummary();
+        renderList();
+        handleEmployeeSessionExpired('Сессия устарела. Войдите заново.');
+        return;
       }
       toast('Не удалось сохранить статус. Проверьте интернет и попробуйте ещё раз.');
     } finally {
@@ -1161,19 +2082,32 @@
 
   // ---------- Подразделение ----------
 
+  // Менять подразделение может администратор (сотрудник с ролью admin) или владелец
+  function canManageDepartments() {
+    if (state.owner) return true;
+    const me = state.employees.find((e) => e.id === state.meId);
+    return Boolean(me && me.role === 'admin');
+  }
+
   function openDeptChooser(empId) {
-    if (state.meId == null) {
-      openChooser(false);
-      return;
-    }
     const emp = state.employees.find((e) => e.id === empId);
     if (!emp) return;
+    if (!canManageDepartments()) {
+      if (state.meId == null) {
+        openChooser(false);
+        return;
+      }
+      // Специалист видит плашку, но менять подразделение не может
+      toast('Недостаточно прав');
+      return;
+    }
 
     state.deptTarget = empId;
     const current = effectiveDepartment(emp).code;
 
     el.deptTitle.textContent = 'Подразделение';
-    el.deptSubtitle.textContent = emp.name + ' · отметит: ' + employeeNameById(state.meId);
+    el.deptSubtitle.textContent =
+      emp.name + ' · отметит: ' + (state.owner ? 'владелец' : employeeNameById(state.meId));
     el.deptOptions.replaceChildren();
 
     const options = [{ code: '', label: DEPT_NONE_LABEL }].concat(
@@ -1218,19 +2152,33 @@
 
   async function setDepartment(empId, code) {
     if (code !== '' && !DEPARTMENT[code]) return;
-    if (state.meId == null || deptSaving.has(empId)) return;
+    if (deptSaving.has(empId)) return;
     const idx = state.employees.findIndex((e) => e.id === empId);
     if (idx === -1) return;
     const prev = state.employees[idx];
     if (effectiveDepartment(prev).code === code) return;
 
+    const useOwner = Boolean(state.owner);
+    if (!useOwner && !canManageDepartments()) {
+      if (state.meId == null) openChooser(false);
+      else toast('Недостаточно прав');
+      return;
+    }
+    const token = useOwner ? state.ownerToken : employeeToken();
+    if (!token) {
+      if (useOwner) dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+      else handleEmployeeSessionExpired('Сессия устарела. Войдите заново.');
+      return;
+    }
+    const actorId = useOwner ? OWNER_ACTOR_ID : state.meId;
+
     deptSaving.add(empId);
     // Оптимистично показываем новый выбор; метку времени оставляем старую до ответа сервера
-    state.employees[idx] = Object.assign({}, prev, { department: code, department_changed_by: state.meId });
+    state.employees[idx] = Object.assign({}, prev, { department: code, department_changed_by: actorId });
     renderList();
 
     try {
-      const saved = await store.updateDepartment(empId, code, state.meId);
+      const saved = await store.setEmployeeDepartment(token, empId, code);
       deptSaving.delete(empId);
       applyEmployee(saved);
     } catch (err) {
@@ -1242,62 +2190,96 @@
       if (
         cur &&
         cur.department === code &&
-        cur.department_changed_by === state.meId &&
+        cur.department_changed_by === actorId &&
         cur.department_updated_at === prev.department_updated_at
       ) {
         state.employees[i] = prev;
       }
-      toast('Не удалось сохранить подразделение. Проверьте интернет и попробуйте ещё раз.');
+      if (useOwner && (isOwnerSessionError(err) || isEmployeeSessionError(err))) {
+        dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+      } else if (!useOwner && isEmployeeSessionError(err)) {
+        renderList();
+        handleEmployeeSessionExpired('Сессия устарела. Войдите заново.');
+      } else {
+        toast('Не удалось сохранить подразделение. Проверьте интернет и попробуйте ещё раз.');
+      }
     } finally {
       deptSaving.delete(empId);
       renderList();
     }
   }
 
-  // Сброс всех подразделений, назначенных до последних 23:00
-  async function resetExpiredDepartments(now) {
-    if (state.loading || state.loadError || resettingDepartments) return;
+  // ---------- Ежедневный сброс в 23:00 ----------
+
+  // Статус «Работаю» или «На перерыве», поставленный не позже последних 23:00
+  function statusResetCandidate(emp, cutoffMs) {
+    if (emp.status !== 'working' && emp.status !== 'break') return false;
+    if (state.saving && emp.id === state.meId) return false;
+    const t = timeValue(emp.updated_at);
+    // Как и на сервере: пустая или невалидная метка считается истёкшей
+    return isNaN(t) || t <= cutoffMs;
+  }
+
+  // В 23:00 по местному времени: «Работаю» и «На перерыве» становятся «Выходной»,
+  // «Отпуск / больной» не меняется, подразделения очищаются.
+  // Если приложение было закрыто — сброс выполняется при первом открытии после 23:00.
+  async function resetExpired(now) {
+    if (state.loading || state.loadError || resettingDaily) return;
     const at = now || new Date();
     const cutoff = lastResetTime(at);
-    const ids = [];
-    for (const emp of state.employees) {
-      if (emp.department && !deptSaving.has(emp.id) && isDeptExpired(emp, at)) ids.push(emp.id);
-    }
-    if (!ids.length) return;
+    const cutoffMs = cutoff.getTime();
 
-    resettingDepartments = true;
-    for (const id of ids) {
-      deptSaving.add(id);
-      const i = state.employees.findIndex((e) => e.id === id);
-      if (i !== -1) {
-        state.employees[i] = Object.assign({}, state.employees[i], { department: '', department_changed_by: null });
+    let needReset = false;
+    for (const emp of state.employees) {
+      if (statusResetCandidate(emp, cutoffMs) || isDeptExpired(emp, at)) {
+        needReset = true;
+        break;
       }
     }
-    renderList();
+    if (!needReset) return;
 
+    let token = null;
+    let useOwner = false;
+    if (state.owner && state.ownerToken) {
+      token = state.ownerToken;
+      useOwner = true;
+    } else {
+      token = employeeToken();
+    }
+    if (!token) return;
+
+    resettingDaily = true;
     try {
-      const rows = await store.resetDepartments(ids, cutoff.toISOString());
-      for (const id of ids) deptSaving.delete(id);
-      for (const row of rows) applyEmployee(row);
+      const rows = await store.resetDaily(token, cutoff.toISOString());
+      if (rows && rows.length) {
+        for (const row of rows) applyEmployee(row);
+        renderAll();
+      }
     } catch (err) {
-      console.warn('Не удалось сбросить подразделения:', err);
-      for (const id of ids) deptSaving.delete(id);
-      // Повторим попытку чуть позже; на экране подразделение и так скрыто как сброшенное
-      setTimeout(() => resetExpiredDepartments(new Date()), 15000);
+      console.warn('Не удалось выполнить ежедневный сброс:', err);
+      if (useOwner && (isOwnerSessionError(err) || isEmployeeSessionError(err))) {
+        dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+      } else if (!useOwner && isEmployeeSessionError(err)) {
+        clearEmployeeSession();
+        renderAll();
+        ensureStoredMeSession();
+      } else {
+        // Повторим попытку чуть позже
+        setTimeout(() => resetExpired(new Date()), 15000);
+      }
     } finally {
-      resettingDepartments = false;
-      renderList();
+      resettingDaily = false;
     }
   }
 
-  // Таймер на ближайшие 23:00: сбрасывает подразделения, пока приложение открыто
-  function scheduleDepartmentReset() {
-    clearTimeout(deptResetTimer);
+  // Таймер на ближайшие 23:00: сбрасывает статусы и подразделения, пока приложение открыто
+  function scheduleDailyReset() {
+    clearTimeout(resetTimer);
     const now = new Date();
     const delay = Math.max(1000, nextResetTime(now).getTime() - now.getTime() + 300);
-    deptResetTimer = setTimeout(() => {
-      resetExpiredDepartments(new Date());
-      scheduleDepartmentReset();
+    resetTimer = setTimeout(() => {
+      resetExpired(new Date());
+      scheduleDailyReset();
     }, delay);
   }
 
@@ -1306,9 +2288,7 @@
   function onRealtimeRow(row) {
     if (!row) return;
     applyEmployee(row);
-    renderMe();
-    renderSummary();
-    renderList();
+    renderAll();
   }
 
   function startRealtime() {
@@ -1345,8 +2325,8 @@
         renderMe();
         renderSummary();
         renderList();
-        // Если после 23:00 на сервере остались вчерашние подразделения — сбрасываем
-        resetExpiredDepartments(new Date());
+        // Если после 23:00 на сервере остались вчерашние статусы или подразделения — сбрасываем
+        resetExpired(new Date());
       }
     } catch (err) {
       console.warn('Не удалось обновить список:', err);
@@ -1367,9 +2347,11 @@
       state.realtimeConnected = false;
       validateMe();
       renderAll();
-      resetExpiredDepartments(new Date());
       maybeOpenChooser();
-      ensureStoredMePin();
+      ensureStoredMeSession();
+      // Сначала проверяем сохранённый вход владельца, потом делаем сброс
+      await ensureOwnerSession();
+      resetExpired(new Date());
       return;
     }
 
@@ -1380,11 +2362,12 @@
       state.loadError = null;
       validateMe();
       renderAll();
-      resetExpiredDepartments(new Date());
       startRealtime();
       startPolling();
       maybeOpenChooser();
-      ensureStoredMePin();
+      ensureStoredMeSession();
+      await ensureOwnerSession();
+      resetExpired(new Date());
     } catch (err) {
       console.error('Не удалось загрузить сотрудников:', err);
       state.loading = false;
@@ -1406,7 +2389,19 @@
 
   // ---------- События ----------
 
+  // Приложение снова активно (вкладка открыта, фокус, появилась сеть):
+  // проверяем вход владельца, затем сброс наступивших 23:00 и обновление списка.
+  function onAppActive() {
+    renderSync();
+    ensureOwnerSession().finally(() => {
+      resetExpired(new Date());
+      refreshFromServer();
+    });
+  }
+
   function bindEvents() {
+    el.ownerEntry.addEventListener('click', onOwnerEntryClick);
+
     el.changeMe.addEventListener('click', () => openChooser(true));
 
     el.statusPicker.addEventListener('click', (event) => {
@@ -1452,10 +2447,91 @@
       if (event.target === el.pinModal) cancelPinModal();
     });
 
+    // Окно входа владельца / выхода из режима владельца
+    el.ownerLoginForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      submitOwnerLogin();
+    });
+
+    el.ownerPasswordInput.addEventListener('input', hideOwnerLoginError);
+    el.ownerLogoutBtn.addEventListener('click', logoutOwner);
+    el.ownerLoginCancel.addEventListener('click', closeOwnerLoginModal);
+
+    el.ownerLoginModal.addEventListener('click', (event) => {
+      if (event.target === el.ownerLoginModal) closeOwnerLoginModal();
+    });
+
+    // Меню действий владельца над сотрудником
+    el.ownerRenameBtn.addEventListener('click', () => {
+      const id = state.ownerTarget;
+      if (id == null) return;
+      closeOwnerMenu();
+      openOwnerRename(id);
+    });
+
+    el.ownerRoleBtn.addEventListener('click', () => {
+      const id = state.ownerTarget;
+      if (id == null) return;
+      closeOwnerMenu();
+      openOwnerRole(id);
+    });
+
+    el.ownerResetPinBtn.addEventListener('click', () => {
+      const id = state.ownerTarget;
+      if (id == null) return;
+      closeOwnerMenu();
+      openOwnerConfirm(id);
+    });
+
+    el.ownerMenuCancel.addEventListener('click', closeOwnerMenu);
+
+    el.ownerMenu.addEventListener('click', (event) => {
+      if (event.target === el.ownerMenu) closeOwnerMenu();
+    });
+
+    // Переименование
+    el.ownerNameInput.addEventListener('input', hideOwnerRenameError);
+
+    el.ownerRenameForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      submitOwnerRename();
+    });
+
+    el.ownerRenameCancel.addEventListener('click', closeOwnerRename);
+
+    el.ownerRenameModal.addEventListener('click', (event) => {
+      if (event.target === el.ownerRenameModal) closeOwnerRename();
+    });
+
+    // Смена роли
+    el.ownerRoleCancel.addEventListener('click', closeOwnerRole);
+
+    el.ownerRoleModal.addEventListener('click', (event) => {
+      if (event.target === el.ownerRoleModal) closeOwnerRole();
+    });
+
+    // Подтверждение сброса PIN
+    el.ownerConfirmYes.addEventListener('click', confirmOwnerResetPin);
+    el.ownerConfirmNo.addEventListener('click', closeOwnerConfirm);
+
+    el.ownerConfirmModal.addEventListener('click', (event) => {
+      if (event.target === el.ownerConfirmModal) closeOwnerConfirm();
+    });
+
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
       if (!el.pinModal.hidden) {
         cancelPinModal();
+      } else if (!el.ownerConfirmModal.hidden) {
+        closeOwnerConfirm();
+      } else if (!el.ownerRoleModal.hidden) {
+        closeOwnerRole();
+      } else if (!el.ownerRenameModal.hidden) {
+        closeOwnerRename();
+      } else if (!el.ownerMenu.hidden) {
+        closeOwnerMenu();
+      } else if (!el.ownerLoginModal.hidden) {
+        closeOwnerLoginModal();
       } else if (!el.deptChooser.hidden) {
         closeDeptChooser();
       } else if (state.chooserOpen && state.chooserCanCancel) {
@@ -1463,26 +2539,16 @@
       }
     });
 
-    window.addEventListener('online', () => {
-      renderSync();
-      resetExpiredDepartments(new Date());
-      refreshFromServer();
-    });
+    window.addEventListener('online', onAppActive);
 
     window.addEventListener('offline', renderSync);
 
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        resetExpiredDepartments(new Date());
-        refreshFromServer();
-      }
+      if (document.visibilityState === 'visible') onAppActive();
     });
 
     window.addEventListener('focus', () => {
-      if (document.visibilityState === 'visible') {
-        resetExpiredDepartments(new Date());
-        refreshFromServer();
-      }
+      if (document.visibilityState === 'visible') onAppActive();
     });
   }
 
@@ -1521,19 +2587,18 @@
     if (state.mode === 'supabase') supaStore.init();
     bindEvents();
     renderSync();
+    renderOwnerIndicator();
 
     if (state.mode === 'demo') {
       demoStore.subscribe((list) => {
         for (const row of list) applyEmployee(row);
-        renderMe();
-        renderSummary();
-        renderList();
-        resetExpiredDepartments(new Date());
+        renderAll();
+        resetExpired(new Date());
       });
     }
 
     loadInitial();
-    scheduleDepartmentReset();
+    scheduleDailyReset();
     registerServiceWorker();
   }
 

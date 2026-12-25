@@ -3,7 +3,7 @@
  * а копия в кэше нужна только для работы без интернета.
  * Если меняете файлы приложения, увеличьте номер версии в CACHE_NAME. */
 
-const CACHE_NAME = 'status-app-v11';
+const CACHE_NAME = 'status-app-v12';
 const INDEX_URL = new URL('./index.html', self.location.href).href;
 
 const ASSETS = [
