@@ -1493,11 +1493,25 @@
     const isLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
     if (location.protocol !== 'https:' && !isLocal) return;
 
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch((err) => {
-        console.warn('Service worker не зарегистрирован:', err);
-      });
-    });
+    const register = () => {
+      navigator.serviceWorker
+        .register('./sw.js', { updateViaCache: 'none' })
+        .then((registration) => {
+          // Когда приложение снова открывают с домашнего экрана, проверяем обновление.
+          // Если вышла новая версия, service worker сам перезагрузит страницу.
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+              registration.update().catch(() => {});
+            }
+          });
+        })
+        .catch((err) => {
+          console.warn('Service worker не зарегистрирован:', err);
+        });
+    };
+
+    if (document.readyState === 'complete') register();
+    else window.addEventListener('load', register);
   }
 
   // ---------- Запуск ----------
