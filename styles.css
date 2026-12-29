@@ -377,6 +377,9 @@ input {
 .sync-pill[data-state="demo"] { color: #ffe07a; }
 .sync-pill[data-state="demo"] .sync-dot { background: var(--accent); }
 
+.sync-pill[data-state="locked"] { color: #ffd75e; }
+.sync-pill[data-state="locked"] .sync-dot { background: var(--accent); }
+
 .topbar :focus-visible {
   outline-color: var(--focus-dark);
 }
@@ -955,6 +958,10 @@ input {
   background: var(--overlay);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
+}
+
+.gate-overlay {
+  z-index: 60;
 }
 
 .chooser-card {

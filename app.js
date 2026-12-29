@@ -42,6 +42,7 @@
   const LS_ME = 'statusApp.employeeId';
   const LS_SESSION = 'statusApp.employeeSession';
   const LS_OWNER = 'statusApp.ownerToken';
+  const LS_WAREHOUSE = 'statusApp.warehouseToken';
   const LS_DEMO = 'statusApp.demoData';
   const LS_DEMO_PINS = 'statusApp.demoPins';
   const LS_DEMO_SESSIONS = 'statusApp.demoSessions';
@@ -49,8 +50,6 @@
 
   // Пароль владельца в демо-режиме (в рабочем режиме он задаётся в schema.sql)
   const DEMO_OWNER_PASSWORD = 'demo12345';
-
-  const EMP_COLUMNS = 'id, name, status, role, updated_at, department, department_changed_by, department_updated_at';
 
   const cfg = window.APP_CONFIG || {};
   const supabaseUrl = String(cfg.SUPABASE_URL || '').trim();
@@ -75,6 +74,11 @@
     summary: document.getElementById('summary'),
     listState: document.getElementById('listState'),
     employeeList: document.getElementById('employeeList'),
+    gate: document.getElementById('gate'),
+    gateForm: document.getElementById('gateForm'),
+    gateInput: document.getElementById('gateInput'),
+    gateError: document.getElementById('gateError'),
+    gateSubmit: document.getElementById('gateSubmit'),
     chooser: document.getElementById('chooser'),
     chooserTitle: document.getElementById('chooserTitle'),
     chooserSubtitle: document.getElementById('chooserSubtitle'),
@@ -190,6 +194,15 @@
     lsSet(LS_OWNER, token || null);
   }
 
+  function readStoredWarehouse() {
+    const token = lsGet(LS_WAREHOUSE);
+    return typeof token === 'string' && token ? token : null;
+  }
+
+  function writeStoredWarehouse(token) {
+    lsSet(LS_WAREHOUSE, token || null);
+  }
+
   function randomToken(prefix) {
     const bytes = new Uint8Array(24);
     if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
@@ -206,10 +219,15 @@
 
   const initialSession = readStoredSession();
   const initialOwnerToken = readStoredOwner();
+  const initialWarehouseToken = readStoredWarehouse();
 
   const state = {
     mode: useSupabase ? 'supabase' : 'demo',
     employees: [],
+    // Токен доступа к складу (только в рабочем режиме Supabase; в демо-режиме не нужен)
+    warehouseToken: useSupabase ? initialWarehouseToken : null,
+    // true, пока идёт проверка кода склада
+    gateBusy: false,
     meId: readStoredMe(),
     // Сессия выбранного сотрудника: { employeeId, token } или null
     session: initialSession,
@@ -241,8 +259,8 @@
   let resetTimer = null;
   let resettingDaily = false;
   let checkingChoice = false;
-  let checkingStoredSession = false;
   let ownerCheckPromise = null;
+  let refreshQueued = false;
   // id сотрудников, для которых изменение подразделения ещё сохраняется (оптимистичное обновление)
   const deptSaving = new Set();
 
@@ -325,6 +343,15 @@
 
   function isEmployeeSessionError(err) {
     return /Сессия устарела/i.test(errorText(err));
+  }
+
+  function isWarehouseSessionError(err) {
+    return /Доступ к складу/i.test(errorText(err));
+  }
+
+  // Есть ли сейчас доступ к данным склада (в демо-режиме код не нужен)
+  function hasWarehouseAccess() {
+    return state.mode === 'demo' || Boolean(state.warehouseToken);
   }
 
   // ---------- Хранилище: демо-режим (localStorage) ----------
@@ -640,59 +667,99 @@
       });
     },
 
+    // Все функции, кроме входа по коду склада, требуют действующий токен склада.
+    // Если сервер сообщил, что доступ к складу истёк, сразу открываем окно кода.
     async rpc(name, params) {
+      if (!state.warehouseToken) {
+        handleWarehouseSessionExpired();
+        throw new Error('Доступ к складу истёк. Введите код склада заново.');
+      }
       const { data, error } = await this.client.rpc(name, params);
+      if (error) {
+        if (isWarehouseSessionError(error)) handleWarehouseSessionExpired();
+        throw error;
+      }
+      return data;
+    },
+
+    async warehouseLogin(code) {
+      const { data, error } = await this.client.rpc('warehouse_login', { p_code: code });
       if (error) throw error;
       return data;
     },
 
-    async load() {
-      const { data, error } = await this.client
-        .from('employees')
-        .select(EMP_COLUMNS)
-        .order('id', { ascending: true });
-      if (error) throw error;
-      return (data || []).map(normalizeEmployee);
+    // Список сотрудников отдаёт только защищённая функция после проверки токена склада
+    async load(warehouseToken) {
+      const data = await this.rpc('list_employees', { p_warehouse_token: warehouseToken });
+      return (Array.isArray(data) ? data : []).map(normalizeEmployee);
     },
 
     async hasPin(id) {
-      return Boolean(await this.rpc('employee_has_pin', { p_employee_id: id }));
+      return Boolean(await this.rpc('employee_has_pin', {
+        p_warehouse_token: state.warehouseToken,
+        p_employee_id: id,
+      }));
     },
 
     async createPin(id, pin) {
-      return this.rpc('create_employee_pin', { p_employee_id: id, p_pin: pin });
+      return this.rpc('create_employee_pin', {
+        p_warehouse_token: state.warehouseToken,
+        p_employee_id: id,
+        p_pin: pin,
+      });
     },
 
     async loginPin(id, pin) {
-      return this.rpc('login_employee', { p_employee_id: id, p_pin: pin });
+      return this.rpc('login_employee', {
+        p_warehouse_token: state.warehouseToken,
+        p_employee_id: id,
+        p_pin: pin,
+      });
     },
 
     async sessionEmployee(token) {
-      const id = await this.rpc('employee_session_employee', { p_token: token });
+      const id = await this.rpc('employee_session_employee', {
+        p_warehouse_token: state.warehouseToken,
+        p_token: token,
+      });
       return id == null ? null : Number(id);
     },
 
     async ownerLogin(password) {
-      return this.rpc('owner_login', { p_password: password });
+      return this.rpc('owner_login', {
+        p_warehouse_token: state.warehouseToken,
+        p_password: password,
+      });
     },
 
     async ownerLogout(token) {
-      await this.rpc('owner_logout', { p_token: token });
+      await this.rpc('owner_logout', {
+        p_warehouse_token: state.warehouseToken,
+        p_token: token,
+      });
     },
 
     async ownerValid(token) {
-      return Boolean(await this.rpc('owner_session_valid', { p_token: token }));
+      return Boolean(await this.rpc('owner_session_valid', {
+        p_warehouse_token: state.warehouseToken,
+        p_token: token,
+      }));
     },
 
     // Статус меняется только через защищённую функцию: она проверяет токен устройства
     async setMyStatus(token, status) {
-      const data = await this.rpc('set_my_status', { p_token: token, p_status: status });
+      const data = await this.rpc('set_my_status', {
+        p_warehouse_token: state.warehouseToken,
+        p_token: token,
+        p_status: status,
+      });
       return normalizeEmployee(data);
     },
 
     // Подразделение: администратор (по токену сотрудника) или владелец (по токену владельца)
     async setEmployeeDepartment(token, targetId, department) {
       const data = await this.rpc('set_employee_department', {
+        p_warehouse_token: state.warehouseToken,
         p_token: token,
         p_target_id: targetId,
         p_department: department,
@@ -701,12 +768,17 @@
     },
 
     async resetDaily(token, cutoffIso) {
-      const data = await this.rpc('reset_daily', { p_token: token, p_cutoff: cutoffIso });
+      const data = await this.rpc('reset_daily', {
+        p_warehouse_token: state.warehouseToken,
+        p_token: token,
+        p_cutoff: cutoffIso,
+      });
       return Array.isArray(data) ? data.map(normalizeEmployee) : [];
     },
 
     async renameEmployee(ownerToken, id, name) {
       const data = await this.rpc('owner_rename_employee', {
+        p_warehouse_token: state.warehouseToken,
         p_owner_token: ownerToken,
         p_employee_id: id,
         p_name: name,
@@ -716,6 +788,7 @@
 
     async setRole(ownerToken, id, role) {
       const data = await this.rpc('owner_set_role', {
+        p_warehouse_token: state.warehouseToken,
         p_owner_token: ownerToken,
         p_employee_id: id,
         p_role: role,
@@ -724,15 +797,19 @@
     },
 
     async resetPin(ownerToken, id) {
-      await this.rpc('owner_reset_pin', { p_owner_token: ownerToken, p_employee_id: id });
+      await this.rpc('owner_reset_pin', {
+        p_warehouse_token: state.warehouseToken,
+        p_owner_token: ownerToken,
+        p_employee_id: id,
+      });
     },
 
-    subscribe(onRowChange, onStatusChange) {
+    // Realtime Broadcast из базы шлёт только сигнал «данные изменились», без самих данных.
+    // Получив сигнал, приложение заново запрашивает список через защищённую функцию.
+    subscribe(onSignal, onStatusChange) {
       this.client
-        .channel('employees-realtime')
-        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'employees' }, (payload) => {
-          if (payload && payload.new) onRowChange(payload.new);
-        })
+        .channel('status-app-sync')
+        .on('broadcast', { event: 'employees_changed' }, () => onSignal())
         .subscribe((status) => {
           if (status === 'SUBSCRIBED') onStatusChange(true);
           else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') onStatusChange(false);
@@ -857,6 +934,9 @@
     if (state.mode === 'demo') {
       kind = 'demo';
       text = 'Демо-режим';
+    } else if (!state.warehouseToken) {
+      kind = 'locked';
+      text = 'Закрыт';
     } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       kind = 'offline';
       text = 'Нет сети';
@@ -1021,6 +1101,14 @@
   }
 
   function renderList() {
+    if (state.mode === 'supabase' && !state.warehouseToken) {
+      showListState(
+        'empty',
+        'Нужен код склада',
+        'Введите код склада, чтобы открыть список сотрудников.'
+      );
+      return;
+    }
     if (state.loading) {
       showListState('spinner', 'Загружаем список…');
       return;
@@ -1127,6 +1215,7 @@
 
   function anyModalOpen() {
     return (
+      !el.gate.hidden ||
       state.chooserOpen ||
       !el.deptChooser.hidden ||
       !el.pinModal.hidden ||
@@ -1140,6 +1229,135 @@
 
   function syncBodyModal() {
     document.body.classList.toggle('modal-open', anyModalOpen());
+  }
+
+  // ---------- Код склада ----------
+
+  function hideGateError() {
+    el.gateError.hidden = true;
+    el.gateError.textContent = '';
+  }
+
+  function showGateError(message) {
+    el.gateError.textContent = message;
+    el.gateError.hidden = false;
+  }
+
+  function setGateBusy(busy) {
+    state.gateBusy = busy;
+    el.gateInput.disabled = busy;
+    el.gateSubmit.disabled = busy;
+    el.gateSubmit.textContent = busy ? 'Проверяем…' : 'Открыть';
+  }
+
+  function openGate() {
+    if (!el.gate.hidden) return;
+    hideGateError();
+    el.gateInput.value = '';
+    setGateBusy(false);
+    el.gate.hidden = false;
+    syncBodyModal();
+    setTimeout(() => {
+      if (!el.gate.hidden && !state.gateBusy) safeFocus(el.gateInput);
+    }, 30);
+  }
+
+  // Закрываем все окна, кроме окна кода склада: после ввода кода приложение
+  // начнёт запуск заново — с выбора сотрудника или с сохранённого входа.
+  function resetUiForGate() {
+    state.chooserOpen = false;
+    state.chooserCanCancel = false;
+    state.deptTarget = null;
+    state.pinTarget = null;
+    state.pinMode = null;
+    state.pinBusy = false;
+    state.pinOnSuccess = null;
+    state.pinOnCancel = null;
+    state.ownerTarget = null;
+    state.ownerBusy = false;
+    checkingChoice = false;
+
+    el.chooser.hidden = true;
+    el.deptChooser.hidden = true;
+    el.pinModal.hidden = true;
+    el.pinInput.value = '';
+    el.pinRepeat.value = '';
+    el.pinRepeatWrap.hidden = true;
+    el.ownerLoginModal.hidden = true;
+    el.ownerMenu.hidden = true;
+    el.ownerRenameModal.hidden = true;
+    el.ownerRoleModal.hidden = true;
+    el.ownerConfirmModal.hidden = true;
+    el.ownerPasswordInput.value = '';
+    syncBodyModal();
+  }
+
+  // Доступ к складу истёк или токен недействителен (например, после повторного
+  // выполнения schema.sql): забываем список и просим снова ввести код склада.
+  function handleWarehouseSessionExpired() {
+    if (state.mode !== 'supabase') return;
+    if (state.warehouseToken) {
+      state.warehouseToken = null;
+      writeStoredWarehouse(null);
+      state.employees = [];
+      state.filter = null;
+      state.loading = false;
+      state.loadError = null;
+      state.refreshing = false;
+      refreshQueued = false;
+      resetUiForGate();
+      renderAll();
+      toast('Доступ к складу истёк. Введите код склада заново.', 3600);
+    }
+    openGate();
+  }
+
+  async function submitGate() {
+    if (state.mode !== 'supabase' || state.gateBusy) return;
+    const code = el.gateInput.value.trim();
+    if (!code) {
+      showGateError('Введите код склада');
+      safeFocus(el.gateInput);
+      return;
+    }
+
+    hideGateError();
+    setGateBusy(true);
+
+    let token;
+    try {
+      token = await store.warehouseLogin(code);
+    } catch (err) {
+      console.error('Не удалось войти по коду склада:', err);
+      const raw = errorText(err);
+      let message = 'Не удалось проверить код склада. Проверьте интернет и попробуйте ещё раз.';
+      if (/Неверный код склада/i.test(raw) || /Слишком много/i.test(raw) || /заблокирован/i.test(raw)) {
+        message = raw;
+      } else if (/не настроен/i.test(raw)) {
+        message = raw;
+      }
+      setGateBusy(false);
+      showGateError(message);
+      safeFocus(el.gateInput, true);
+      return;
+    }
+
+    if (!token) {
+      setGateBusy(false);
+      showGateError('Не удалось открыть доступ. Попробуйте ещё раз.');
+      safeFocus(el.gateInput, true);
+      return;
+    }
+
+    state.warehouseToken = token;
+    writeStoredWarehouse(token);
+    setGateBusy(false);
+    el.gateInput.value = '';
+    el.gate.hidden = true;
+    syncBodyModal();
+
+    // Загружаем список и продолжаем обычный запуск
+    await loadInitial();
   }
 
   // ---------- Выбор сотрудника ----------
@@ -1319,6 +1537,9 @@
     if (/уже установлен/i.test(raw)) {
       return 'PIN для этого сотрудника уже установлен. Закройте окно и попробуйте войти ещё раз.';
     }
+    if (/Слишком много|заблокирован/i.test(raw)) {
+      return raw;
+    }
     if (mode === 'setup') {
       return 'Не удалось сохранить PIN. Проверьте интернет и попробуйте ещё раз.';
     }
@@ -1379,6 +1600,7 @@
       resetExpired(new Date());
     } catch (err) {
       console.error('Ошибка PIN:', err);
+      if (isWarehouseSessionError(err)) return;
       // PIN могли успеть установить с другого устройства — переключаемся на ввод PIN
       if (mode === 'setup' && /уже установлен/i.test(errorText(err))) {
         fillPinModal('login', targetId);
@@ -1429,6 +1651,7 @@
       })
       .catch((err) => {
         console.error('Не удалось проверить PIN:', err);
+        if (isWarehouseSessionError(err)) return;
         toast('Не удалось проверить PIN. Проверьте интернет и попробуйте ещё раз.');
       })
       .finally(() => {
@@ -1436,68 +1659,51 @@
       });
   }
 
-  function logoutAndChoose() {
+  // Сессия сотрудника истекла или PIN сброшен: забываем выбранное имя и
+  // возвращаемся к выбору сотрудника («Кто вы?»), а не сразу к окну PIN.
+  function handleEmployeeSessionExpired(message) {
     clearEmployeeSession();
     state.meId = null;
     storeMe(null);
     renderAll();
-    openChooser(false);
+    if (message) toast(message, 3200);
+    if (!hasWarehouseAccess()) return;
+    if (state.employees.length && !state.chooserOpen) openChooser(false);
   }
 
-  function handleEmployeeSessionExpired(message) {
-    clearEmployeeSession();
-    renderAll();
-    if (message) toast(message, 3200);
+  // Запуск: если на устройстве есть сохранённый вход сотрудника и он ещё
+  // действителен — продолжаем под этим именем. Если входа нет или он устарел —
+  // забываем старое имя и открываем выбор сотрудника («Кто вы?»).
+  async function restoreStartupSession() {
     if (state.meId == null) {
-      if (!state.chooserOpen) openChooser(false);
+      clearEmployeeSession();
+      if (hasWarehouseAccess() && state.employees.length) openChooser(false);
       return;
     }
-    if (!state.chooserOpen && el.pinModal.hidden) ensureStoredMeSession();
-  }
 
-  // Если сотрудник уже выбран на устройстве, проверяем сохранённый токен.
-  // Нет токена или он устарел — просим ввести PIN (или придумать новый, если PIN сброшен).
-  async function ensureStoredMeSession() {
-    if (checkingStoredSession || state.loading || state.loadError) return;
-    if (state.meId == null || state.chooserOpen || !el.pinModal.hidden) return;
     const id = state.meId;
+    const token = employeeToken();
+    let valid = false;
 
-    checkingStoredSession = true;
-    try {
-      const token = employeeToken();
-      if (token) {
+    if (token) {
+      try {
         const empId = await store.sessionEmployee(token);
-        if (state.meId !== id) return;
-        if (Number(empId) === id) return; // сессия действительна
-        clearEmployeeSession();
-        renderAll();
+        valid = Number(empId) === id;
+      } catch (err) {
+        if (isWarehouseSessionError(err)) return; // окно кода склада уже открыто
+        console.warn('Не удалось проверить вход при запуске:', err);
+        valid = false;
       }
-      if (state.meId !== id || state.chooserOpen || !el.pinModal.hidden) return;
-
-      const hasPin = await store.hasPin(id);
-      if (state.meId !== id || state.chooserOpen || !el.pinModal.hidden) return;
-      openPinModal({
-        mode: hasPin ? 'login' : 'setup',
-        targetId: id,
-        onSuccess: () => {
-          toast('Вход выполнен', 2200);
-        },
-        onCancel: () => {
-          if (state.meId === id) logoutAndChoose();
-        },
-      });
-    } catch (err) {
-      console.warn('Не удалось проверить вход при запуске:', err);
-      toast('Не удалось проверить вход. Проверьте интернет и попробуйте ещё раз.');
-    } finally {
-      checkingStoredSession = false;
     }
-  }
 
-  function maybeOpenChooser() {
-    if (state.loading || state.loadError) return;
-    if (!state.employees.length) return;
-    if (state.meId == null && !state.chooserOpen) openChooser(false);
+    if (state.meId !== id) return;
+    if (valid) return;
+
+    clearEmployeeSession();
+    state.meId = null;
+    storeMe(null);
+    renderAll();
+    if (hasWarehouseAccess() && state.employees.length && !state.chooserOpen) openChooser(false);
   }
 
   function validateMe() {
@@ -1584,6 +1790,7 @@
 
   async function onOwnerEntryClick() {
     if (!state.owner && state.ownerToken) await ensureOwnerSession();
+    if (!hasWarehouseAccess()) return;
     openOwnerDialog();
   }
 
@@ -1596,6 +1803,7 @@
   }
 
   function ensureOwnerSession() {
+    if (!hasWarehouseAccess()) return Promise.resolve();
     if (ownerCheckPromise) return ownerCheckPromise;
     const token = state.ownerToken;
     if (!token) {
@@ -1655,6 +1863,7 @@
       resetExpired(new Date());
     } catch (err) {
       console.error('Ошибка входа владельца:', err);
+      if (isWarehouseSessionError(err)) return;
       const raw = errorText(err);
       let message = 'Не удалось войти. Проверьте интернет и попробуйте ещё раз.';
       if (/заблокирован|Слишком много попыток/i.test(raw)) message = raw;
@@ -1836,6 +2045,7 @@
       toast('Имя изменено', 2400);
     } catch (err) {
       console.error('Не удалось изменить имя:', err);
+      if (isWarehouseSessionError(err)) return;
       if (isOwnerSessionError(err)) {
         dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
         return;
@@ -1921,6 +2131,7 @@
       toast('Роль изменена: ' + roleLabel(newRole), 2600);
     } catch (err) {
       console.error('Не удалось изменить роль:', err);
+      if (isWarehouseSessionError(err)) return;
       if (isOwnerSessionError(err)) {
         dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
         return;
@@ -1972,14 +2183,17 @@
       syncBodyModal();
       if (sameAsMe) {
         clearEmployeeSession();
+        state.meId = null;
+        storeMe(null);
         renderAll();
-        toast('PIN сброшен. Придумайте новый PIN для входа.', 3600);
-        ensureStoredMeSession();
+        toast('PIN сброшен. Выберите своё имя и придумайте новый PIN.', 3600);
+        if (hasWarehouseAccess() && state.employees.length && !state.chooserOpen) openChooser(false);
       } else {
         toast('PIN сброшен. Сотрудник придумает новый PIN при следующем входе.', 3600);
       }
     } catch (err) {
       console.error('Не удалось сбросить PIN:', err);
+      if (isWarehouseSessionError(err)) return;
       if (isOwnerSessionError(err)) {
         dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
         return;
@@ -2058,6 +2272,7 @@
       applyEmployee(saved);
     } catch (err) {
       console.error('Не удалось сохранить статус:', err);
+      if (isWarehouseSessionError(err)) return;
       const i = state.employees.findIndex((e) => e.id === prev.id);
       // Откатываем, только если более свежие данные не успели прийти (например, через Realtime).
       if (i !== -1 && state.employees[i].status === status && state.employees[i].updated_at === prev.updated_at) {
@@ -2183,6 +2398,7 @@
       applyEmployee(saved);
     } catch (err) {
       console.error('Не удалось сохранить подразделение:', err);
+      if (isWarehouseSessionError(err)) return;
       deptSaving.delete(empId);
       const i = state.employees.findIndex((e) => e.id === empId);
       const cur = i !== -1 ? state.employees[i] : null;
@@ -2224,7 +2440,7 @@
   // «Отпуск / больной» не меняется, подразделения очищаются.
   // Если приложение было закрыто — сброс выполняется при первом открытии после 23:00.
   async function resetExpired(now) {
-    if (state.loading || state.loadError || resettingDaily) return;
+    if (!hasWarehouseAccess() || state.loading || state.loadError || resettingDaily) return;
     const at = now || new Date();
     const cutoff = lastResetTime(at);
     const cutoffMs = cutoff.getTime();
@@ -2256,13 +2472,12 @@
         renderAll();
       }
     } catch (err) {
+      if (isWarehouseSessionError(err)) return; // окно кода склада уже открыто
       console.warn('Не удалось выполнить ежедневный сброс:', err);
       if (useOwner && (isOwnerSessionError(err) || isEmployeeSessionError(err))) {
         dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
       } else if (!useOwner && isEmployeeSessionError(err)) {
-        clearEmployeeSession();
-        renderAll();
-        ensureStoredMeSession();
+        handleEmployeeSessionExpired();
       } else {
         // Повторим попытку чуть позже
         setTimeout(() => resetExpired(new Date()), 15000);
@@ -2285,20 +2500,19 @@
 
   // ---------- Синхронизация ----------
 
-  function onRealtimeRow(row) {
-    if (!row) return;
-    applyEmployee(row);
-    renderAll();
-  }
-
+  // Realtime присылает только сигнал «что-то изменилось», без данных.
+  // Получив его, перечитываем список через защищённую функцию.
   function startRealtime() {
     if (state.mode !== 'supabase' || realtimeStarted) return;
     realtimeStarted = true;
-    supaStore.subscribe(onRealtimeRow, (connected) => {
-      state.realtimeConnected = connected;
-      renderSync();
-      if (connected) refreshFromServer(); // догоняем изменения, пока канал подключался
-    });
+    supaStore.subscribe(
+      () => refreshFromServer(),
+      (connected) => {
+        state.realtimeConnected = connected;
+        renderSync();
+        if (connected) refreshFromServer(); // догоняем изменения, пока канал подключался
+      }
+    );
   }
 
   function startPolling() {
@@ -2308,17 +2522,24 @@
   }
 
   async function refreshFromServer() {
-    if (state.mode !== 'supabase') return;
-    if (state.loading || state.loadError || state.refreshing || state.saving) return;
+    if (state.mode !== 'supabase' || !state.warehouseToken) return;
+    if (state.loading || state.loadError) return;
+    if (state.refreshing) {
+      refreshQueued = true;
+      return;
+    }
+    if (state.saving) return;
     if (document.visibilityState === 'hidden') return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       renderSync();
       return;
     }
 
+    const token = state.warehouseToken;
     state.refreshing = true;
     try {
-      const list = await store.load();
+      const list = await store.load(token);
+      if (state.warehouseToken !== token) return;
       if (!state.saving && !state.loadError) {
         const byId = new Map(state.employees.map((e) => [e.id, e]));
         state.employees = list.map((row) => mergeEmployee(byId.get(row.id), row));
@@ -2329,46 +2550,72 @@
         resetExpired(new Date());
       }
     } catch (err) {
+      if (isWarehouseSessionError(err)) return; // окно кода склада уже открыто
       console.warn('Не удалось обновить список:', err);
     } finally {
       state.refreshing = false;
       renderSync();
+      if (refreshQueued) {
+        refreshQueued = false;
+        if (state.warehouseToken && !state.saving) refreshFromServer();
+      }
     }
   }
 
   async function loadInitial() {
-    state.loading = true;
-    state.loadError = null;
-    renderAll();
-
     if (state.mode === 'demo') {
+      state.loading = true;
+      state.loadError = null;
+      renderAll();
       state.employees = demoStore.load();
       state.loading = false;
       state.realtimeConnected = false;
       validateMe();
+      await restoreStartupSession();
       renderAll();
-      maybeOpenChooser();
-      ensureStoredMeSession();
       // Сначала проверяем сохранённый вход владельца, потом делаем сброс
       await ensureOwnerSession();
       resetExpired(new Date());
       return;
     }
 
+    // Без кода склада список не запрашиваем — показываем окно кода
+    if (!state.warehouseToken) {
+      state.employees = [];
+      state.loading = false;
+      state.loadError = null;
+      renderAll();
+      openGate();
+      return;
+    }
+
+    const token = state.warehouseToken;
+    state.loading = true;
+    state.loadError = null;
+    renderAll();
+
     try {
-      const list = await store.load();
+      const list = await store.load(token);
+      if (state.warehouseToken !== token) return;
       state.employees = list;
       state.loading = false;
       state.loadError = null;
       validateMe();
+      // Сначала проверяем сохранённый вход сотрудника, и только потом
+      // открываем выбор имени (окно PIN на старте само не появляется)
+      await restoreStartupSession();
+      if (state.warehouseToken !== token) return;
       renderAll();
       startRealtime();
       startPolling();
-      maybeOpenChooser();
-      ensureStoredMeSession();
       await ensureOwnerSession();
-      resetExpired(new Date());
+      if (state.warehouseToken === token) resetExpired(new Date());
     } catch (err) {
+      if (state.warehouseToken !== token) return; // доступ к складу уже сброшен
+      if (isWarehouseSessionError(err)) {
+        handleWarehouseSessionExpired();
+        return;
+      }
       console.error('Не удалось загрузить сотрудников:', err);
       state.loading = false;
       state.loadError = err;
@@ -2393,7 +2640,9 @@
   // проверяем вход владельца, затем сброс наступивших 23:00 и обновление списка.
   function onAppActive() {
     renderSync();
+    if (!hasWarehouseAccess()) return;
     ensureOwnerSession().finally(() => {
+      if (!hasWarehouseAccess()) return;
       resetExpired(new Date());
       refreshFromServer();
     });
@@ -2401,6 +2650,13 @@
 
   function bindEvents() {
     el.ownerEntry.addEventListener('click', onOwnerEntryClick);
+
+    el.gateForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      submitGate();
+    });
+
+    el.gateInput.addEventListener('input', hideGateError);
 
     el.changeMe.addEventListener('click', () => openChooser(true));
 
@@ -2520,6 +2776,8 @@
 
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
+      // Окно кода склада закрыть нельзя — без него приложение не работает
+      if (!el.gate.hidden) return;
       if (!el.pinModal.hidden) {
         cancelPinModal();
       } else if (!el.ownerConfirmModal.hidden) {

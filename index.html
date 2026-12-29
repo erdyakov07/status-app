@@ -88,6 +88,25 @@
     </section>
   </main>
 
+  <div id="gate" class="overlay gate-overlay" hidden>
+    <div class="chooser-card pin-card" role="dialog" aria-modal="true" aria-labelledby="gateTitle">
+      <div class="chooser-head">
+        <h2 id="gateTitle">Код склада</h2>
+        <p id="gateSubtitle">Введите общий код склада, чтобы открыть список сотрудников. На этом устройстве он запомнится.</p>
+      </div>
+      <form id="gateForm" class="pin-form" novalidate>
+        <label class="pin-field" for="gateInput">
+          <span class="pin-label">Код склада</span>
+          <input id="gateInput" class="pin-input owner-text-input" type="password" maxlength="64" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="gateError">
+        </label>
+        <p id="gateError" class="pin-error" role="alert" hidden></p>
+        <div class="pin-actions">
+          <button id="gateSubmit" class="primary-btn pin-submit" type="submit">Открыть</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div id="chooser" class="overlay" hidden>
     <div class="chooser-card" role="dialog" aria-modal="true" aria-labelledby="chooserTitle">
       <div class="chooser-head">
