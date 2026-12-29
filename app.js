@@ -34,7 +34,7 @@
   };
   const DEPT_ORDER = ['rm', 'em', 'picking', 'receiving'];
   const DEPT_NONE_LABEL = 'Не назначено';
-  const OWNER_ACTOR_ID = 0; // department_changed_by = 0 значит «изменил владелец»
+  const OWNER_ACTOR_ID = 0; // department_changed_by = 0 значит «изменил разработчик»
   const RESET_HOUR = 23; // ежедневный сброс в 23:00 по местному времени
   const EMPLOYEE_COUNT = 30;
   const POLL_MS = 15000;
@@ -48,7 +48,7 @@
   const LS_DEMO_SESSIONS = 'statusApp.demoSessions';
   const LS_DEMO_OWNER = 'statusApp.demoOwner';
 
-  // Пароль владельца в демо-режиме (в рабочем режиме он задаётся в schema.sql)
+  // Пароль разработчика в демо-режиме (в рабочем режиме он задаётся в schema.sql)
   const DEMO_OWNER_PASSWORD = 'demo12345';
 
   const cfg = window.APP_CONFIG || {};
@@ -66,6 +66,7 @@
     syncText: document.getElementById('syncText'),
     ownerEntry: document.getElementById('ownerEntry'),
     ownerModeLabel: document.getElementById('ownerModeLabel'),
+    devMenuBtn: document.getElementById('devMenuBtn'),
     meCard: document.getElementById('meCard'),
     meName: document.getElementById('meName'),
     meRole: document.getElementById('meRole'),
@@ -111,6 +112,14 @@
     ownerLoginSubmit: document.getElementById('ownerLoginSubmit'),
     ownerLogoutBtn: document.getElementById('ownerLogoutBtn'),
     ownerLoginCancel: document.getElementById('ownerLoginCancel'),
+    devMenuModal: document.getElementById('devMenuModal'),
+    devResetDevicesBtn: document.getElementById('devResetDevicesBtn'),
+    devLogoutBtn: document.getElementById('devLogoutBtn'),
+    devMenuCloseBtn: document.getElementById('devMenuCloseBtn'),
+    devResetConfirmModal: document.getElementById('devResetConfirmModal'),
+    devResetText: document.getElementById('devResetText'),
+    devResetConfirmYes: document.getElementById('devResetConfirmYes'),
+    devResetConfirmNo: document.getElementById('devResetConfirmNo'),
     ownerMenu: document.getElementById('ownerMenu'),
     ownerMenuTitle: document.getElementById('ownerMenuTitle'),
     ownerMenuSubtitle: document.getElementById('ownerMenuSubtitle'),
@@ -231,7 +240,7 @@
     meId: readStoredMe(),
     // Сессия выбранного сотрудника: { employeeId, token } или null
     session: initialSession,
-    // Режим владельца на этом устройстве (не привязан к выбранному сотруднику)
+    // Режим разработчика на этом устройстве (не привязан к выбранному сотруднику)
     owner: Boolean(initialOwnerToken),
     ownerToken: initialOwnerToken,
     filter: null, // статус, по которому отфильтрован список (null — показывать всех)
@@ -249,8 +258,9 @@
     pinBusy: false,
     pinOnSuccess: null,
     pinOnCancel: null,
-    ownerTarget: null, // id сотрудника, с которым работает владелец
-    ownerBusy: false, // идёт запрос из окна владельца
+    ownerTarget: null, // id сотрудника, с которым работает разработчик
+    ownerBusy: false, // идёт запрос из окна разработчика
+    devResetBusy: false, // идёт сброс памяти устройств из меню разработчика
   };
 
   let realtimeStarted = false;
@@ -338,7 +348,7 @@
   }
 
   function isOwnerSessionError(err) {
-    return /Сессия владельца/i.test(errorText(err));
+    return /Сессия разработчика/i.test(errorText(err));
   }
 
   function isEmployeeSessionError(err) {
@@ -450,7 +460,7 @@
       return Number.isInteger(id) && id > 0 ? id : null;
     },
 
-    // Владелец в демо-режиме
+    // Разработчик в демо-режиме
     ownerSession() {
       try {
         const raw = JSON.parse(lsGet(LS_DEMO_OWNER) || 'null');
@@ -468,7 +478,7 @@
 
     requireOwner(token) {
       if (!this.isOwnerToken(token)) {
-        throw new Error('Сессия владельца истекла. Войдите как владелец заново.');
+        throw new Error('Сессия разработчика истекла. Войдите в режим разработчика заново.');
       }
     },
 
@@ -496,7 +506,7 @@
     },
 
     async ownerLogin(password) {
-      if (password !== DEMO_OWNER_PASSWORD) throw new Error('Неверный пароль владельца');
+      if (password !== DEMO_OWNER_PASSWORD) throw new Error('Неверный пароль разработчика');
       const token = randomToken('owner');
       lsSet(
         LS_DEMO_OWNER,
@@ -508,6 +518,14 @@
     async ownerLogout(token) {
       const o = this.ownerSession();
       if (o && (!token || o.token === token)) lsSet(LS_DEMO_OWNER, null);
+    },
+
+    // Сброс памяти устройств в демо-режиме: забываем входы сотрудников и разработчика.
+    // PIN-коды, имена, роли, статусы и подразделения остаются.
+    async resetDevices(ownerToken) {
+      this.requireOwner(ownerToken);
+      this.saveSessions({});
+      lsSet(LS_DEMO_OWNER, null);
     },
 
     async ownerValid(token) {
@@ -746,6 +764,13 @@
       }));
     },
 
+    async resetDevices(ownerToken) {
+      return this.rpc('owner_reset_devices', {
+        p_warehouse_token: state.warehouseToken,
+        p_owner_token: ownerToken,
+      });
+    },
+
     // Статус меняется только через защищённую функцию: она проверяет токен устройства
     async setMyStatus(token, status) {
       const data = await this.rpc('set_my_status', {
@@ -756,7 +781,7 @@
       return normalizeEmployee(data);
     },
 
-    // Подразделение: администратор (по токену сотрудника) или владелец (по токену владельца)
+    // Подразделение: администратор (по токену сотрудника) или разработчик (по токену разработчика)
     async setEmployeeDepartment(token, targetId, department) {
       const data = await this.rpc('set_employee_department', {
         p_warehouse_token: state.warehouseToken,
@@ -893,9 +918,9 @@
     return emp ? emp.name : 'Сотрудник';
   }
 
-  // Подпись автора изменения подразделения: id 0 — владелец
+  // Подпись автора изменения подразделения: id 0 — разработчик
   function actorName(id) {
-    if (id === OWNER_ACTOR_ID) return 'владелец';
+    if (id === OWNER_ACTOR_ID) return 'разработчик';
     return employeeNameById(id);
   }
 
@@ -922,10 +947,13 @@
   function renderOwnerIndicator() {
     const on = Boolean(state.owner);
     el.ownerModeLabel.hidden = !on;
+    // Кнопка меню видна только после входа в режим разработчика
+    el.devMenuBtn.hidden = !on;
+    el.devMenuBtn.disabled = Boolean(state.devResetBusy);
     el.ownerEntry.classList.toggle('is-owner', on);
     el.ownerEntry.setAttribute('aria-pressed', on ? 'true' : 'false');
-    el.ownerEntry.setAttribute('aria-label', on ? 'Режим владельца включён. Нажмите, чтобы выйти' : 'Вход владельца');
-    el.ownerEntry.title = on ? 'Режим владельца — нажмите, чтобы выйти' : 'Вход владельца';
+    el.ownerEntry.setAttribute('aria-label', on ? 'Режим разработчика включён. Нажмите, чтобы открыть меню' : 'Вход разработчика');
+    el.ownerEntry.title = on ? 'Режим разработчика — открыть меню' : 'Вход разработчика';
   }
 
   function renderSync() {
@@ -1069,6 +1097,8 @@
 
   function showListState(kind, text, details, action) {
     el.employeeList.hidden = true;
+    // Убираем старые строки из DOM, чтобы без доступа к складу имена не оставались на странице
+    el.employeeList.replaceChildren();
     el.listState.hidden = false;
     el.listState.replaceChildren();
 
@@ -1164,11 +1194,11 @@
       const idBox = document.createElement('span');
       idBox.className = 'emp-id';
 
-      // Имя — кнопка: у владельца открывает меню действий, у остальных — «Недостаточно прав»
+      // Имя — кнопка: в режиме разработчика открывает меню действий, у остальных — «Недостаточно прав»
       const name = document.createElement('button');
       name.type = 'button';
       name.className = 'emp-name';
-      name.title = state.owner ? 'Действия владельца' : 'Нажмите, чтобы изменить данные';
+      name.title = state.owner ? 'Действия разработчика' : 'Нажмите, чтобы изменить данные';
       name.setAttribute('aria-label', 'Сотрудник: ' + emp.name + '. Нажмите для действий');
       name.addEventListener('click', () => handleNameClick(emp.id));
       const nameText = document.createElement('span');
@@ -1220,6 +1250,8 @@
       !el.deptChooser.hidden ||
       !el.pinModal.hidden ||
       !el.ownerLoginModal.hidden ||
+      !el.devMenuModal.hidden ||
+      !el.devResetConfirmModal.hidden ||
       !el.ownerMenu.hidden ||
       !el.ownerRenameModal.hidden ||
       !el.ownerRoleModal.hidden ||
@@ -1288,14 +1320,27 @@
     el.ownerRenameModal.hidden = true;
     el.ownerRoleModal.hidden = true;
     el.ownerConfirmModal.hidden = true;
+    el.devMenuModal.hidden = true;
+    el.devResetConfirmModal.hidden = true;
     el.ownerPasswordInput.value = '';
+    setDevResetBusy(false);
     syncBodyModal();
   }
 
   // Доступ к складу истёк или токен недействителен (например, после повторного
-  // выполнения schema.sql): забываем список и просим снова ввести код склада.
+  // выполнения schema.sql или сброса памяти устройств): забываем список и
+  // режим разработчика, затем просим снова ввести код склада.
   function handleWarehouseSessionExpired() {
     if (state.mode !== 'supabase') return;
+    let changed = false;
+    if (state.owner || state.ownerToken) {
+      state.owner = false;
+      state.ownerToken = null;
+      state.ownerBusy = false;
+      state.ownerTarget = null;
+      writeStoredOwner(null);
+      changed = true;
+    }
     if (state.warehouseToken) {
       state.warehouseToken = null;
       writeStoredWarehouse(null);
@@ -1306,9 +1351,10 @@
       state.refreshing = false;
       refreshQueued = false;
       resetUiForGate();
-      renderAll();
+      changed = true;
       toast('Доступ к складу истёк. Введите код склада заново.', 3600);
     }
+    if (changed) renderAll();
     openGate();
   }
 
@@ -1719,7 +1765,7 @@
     }
   }
 
-  // ---------- Режим владельца ----------
+  // ---------- Режим разработчика ----------
 
   function hideOwnerLoginError() {
     el.ownerLoginError.hidden = true;
@@ -1748,17 +1794,17 @@
     el.ownerLogoutBtn.disabled = busy;
     el.ownerLoginCancel.disabled = busy;
     el.ownerLoginSubmit.textContent = busy ? 'Проверяем…' : 'Войти';
-    el.ownerLogoutBtn.textContent = busy ? 'Выходим…' : 'Выйти из режима владельца';
+    el.ownerLogoutBtn.textContent = busy ? 'Выходим…' : 'Выйти из режима разработчика';
   }
 
   function fillOwnerDialog() {
     const active = Boolean(state.owner);
-    el.ownerLoginTitle.textContent = active ? 'Режим владельца' : 'Вход владельца';
+    el.ownerLoginTitle.textContent = active ? 'Режим разработчика' : 'Вход разработчика';
     el.ownerLoginSubtitle.textContent = active
-      ? 'На этом устройстве доступны действия владельца: изменение имён, ролей, PIN и подразделений.'
+      ? 'На этом устройстве доступны действия разработчика: изменение имён, ролей, PIN и подразделений.'
       : state.mode === 'demo'
-        ? 'Демо-режим: пароль владельца — ' + DEMO_OWNER_PASSWORD
-        : 'Введите длинный пароль владельца';
+        ? 'Демо-режим: пароль разработчика — ' + DEMO_OWNER_PASSWORD
+        : 'Введите длинный пароль разработчика';
     el.ownerPasswordField.hidden = active;
     el.ownerLoginSubmit.hidden = active;
     el.ownerLogoutBtn.hidden = !active;
@@ -1791,10 +1837,12 @@
   async function onOwnerEntryClick() {
     if (!state.owner && state.ownerToken) await ensureOwnerSession();
     if (!hasWarehouseAccess()) return;
-    openOwnerDialog();
+    // В режиме разработчика и иконка, и кнопка «Меню» открывают меню разработчика
+    if (state.owner) openDevMenu();
+    else openOwnerDialog();
   }
 
-  // Если открыто окно владельца, обновляем его вид после смены режима
+  // Если открыто окно входа разработчика, обновляем его вид после смены режима
   function refreshOwnerDialogIfOpen() {
     if (el.ownerLoginModal.hidden || state.ownerBusy) return;
     hideOwnerLoginError();
@@ -1809,6 +1857,10 @@
     if (!token) {
       if (state.owner) {
         state.owner = false;
+        el.devMenuModal.hidden = true;
+        el.devResetConfirmModal.hidden = true;
+        setDevResetBusy(false);
+        syncBodyModal();
         renderAll();
         refreshOwnerDialogIfOpen();
       }
@@ -1822,6 +1874,10 @@
           state.owner = false;
           state.ownerToken = null;
           writeStoredOwner(null);
+          el.devMenuModal.hidden = true;
+          el.devResetConfirmModal.hidden = true;
+          setDevResetBusy(false);
+          syncBodyModal();
           renderAll();
           refreshOwnerDialogIfOpen();
         } else if (!state.owner) {
@@ -1830,7 +1886,7 @@
           refreshOwnerDialogIfOpen();
         }
       } catch (err) {
-        console.warn('Не удалось проверить режим владельца:', err);
+        console.warn('Не удалось проверить режим разработчика:', err);
       } finally {
         ownerCheckPromise = null;
       }
@@ -1842,7 +1898,7 @@
     if (state.owner || state.ownerBusy) return;
     const password = el.ownerPasswordInput.value;
     if (!password) {
-      showOwnerLoginError('Введите пароль владельца');
+      showOwnerLoginError('Введите пароль разработчика');
       safeFocus(el.ownerPasswordInput);
       return;
     }
@@ -1859,15 +1915,15 @@
       el.ownerLoginModal.hidden = true;
       syncBodyModal();
       renderAll();
-      toast('Режим владельца включён', 2600);
+      toast('Режим разработчика включён', 2600);
       resetExpired(new Date());
     } catch (err) {
-      console.error('Ошибка входа владельца:', err);
+      console.error('Ошибка входа в режим разработчика:', err);
       if (isWarehouseSessionError(err)) return;
       const raw = errorText(err);
       let message = 'Не удалось войти. Проверьте интернет и попробуйте ещё раз.';
       if (/заблокирован|Слишком много попыток/i.test(raw)) message = raw;
-      else if (/Неверный пароль/i.test(raw)) message = 'Неверный пароль владельца';
+      else if (/Неверный пароль/i.test(raw)) message = 'Неверный пароль разработчика';
       else if (/не настроен/i.test(raw)) message = raw;
       showOwnerLoginError(message);
       el.ownerPasswordInput.value = '';
@@ -1883,22 +1939,25 @@
     try {
       if (token) await store.ownerLogout(token);
     } catch (err) {
-      console.warn('Не удалось завершить сессию владельца на сервере:', err);
+      console.warn('Не удалось завершить сессию разработчика на сервере:', err);
     } finally {
       state.owner = false;
       state.ownerToken = null;
       writeStoredOwner(null);
       setOwnerLoginBusy(false);
       el.ownerLoginModal.hidden = true;
+      el.devMenuModal.hidden = true;
+      el.devResetConfirmModal.hidden = true;
+      setDevResetBusy(false);
       el.ownerPasswordInput.value = '';
       hideOwnerLoginError();
       syncBodyModal();
       renderAll();
-      toast('Режим владельца выключен', 2600);
+      toast('Режим разработчика выключен', 2600);
     }
   }
 
-  // Сброс режима владельца на устройстве (истёк срок, пароль изменён в schema.sql и т. п.)
+  // Сброс режима разработчика на устройстве (истёк срок, пароль изменён в schema.sql и т. п.)
   function dropOwnerMode(message) {
     state.owner = false;
     state.ownerToken = null;
@@ -1907,6 +1966,9 @@
     writeStoredOwner(null);
 
     el.ownerLoginModal.hidden = true;
+    el.devMenuModal.hidden = true;
+    el.devResetConfirmModal.hidden = true;
+    setDevResetBusy(false);
     el.ownerMenu.hidden = true;
     el.ownerRenameModal.hidden = true;
     el.ownerRoleModal.hidden = true;
@@ -1916,7 +1978,7 @@
     el.ownerLoginSubmit.disabled = false;
     el.ownerLoginSubmit.textContent = 'Войти';
     el.ownerLogoutBtn.disabled = false;
-    el.ownerLogoutBtn.textContent = 'Выйти из режима владельца';
+    el.ownerLogoutBtn.textContent = 'Выйти из режима разработчика';
     el.ownerLoginCancel.disabled = false;
     el.ownerNameInput.disabled = false;
     el.ownerRenameSubmit.disabled = false;
@@ -1935,6 +1997,114 @@
     syncBodyModal();
     renderAll();
     if (message) toast(message, 3600);
+  }
+
+  // ---------- Меню разработчика ----------
+
+  function setDevResetBusy(busy) {
+    state.devResetBusy = busy;
+    el.devResetConfirmYes.disabled = busy;
+    el.devResetConfirmNo.disabled = busy;
+    el.devResetConfirmYes.textContent = busy ? 'Сбрасываем…' : 'Сбросить память устройств';
+    el.devResetDevicesBtn.disabled = busy;
+    el.devLogoutBtn.disabled = busy;
+    el.devMenuCloseBtn.disabled = busy;
+    el.devMenuBtn.disabled = busy;
+  }
+
+  function openDevMenu() {
+    if (!state.owner || !hasWarehouseAccess() || state.devResetBusy) return;
+    el.devMenuModal.hidden = false;
+    syncBodyModal();
+  }
+
+  function closeDevMenu() {
+    if (state.devResetBusy || el.devMenuModal.hidden) return;
+    el.devMenuModal.hidden = true;
+    syncBodyModal();
+    if (state.owner) safeFocus(el.devMenuBtn);
+  }
+
+  function openDevResetConfirm() {
+    if (!state.owner || state.devResetBusy) return;
+    el.devMenuModal.hidden = true;
+    setDevResetBusy(false);
+    el.devResetText.textContent = state.mode === 'demo'
+      ? 'В демо-режиме входы хранятся только в этом браузере, поэтому сброс затронет только его. Придётся заново выбрать имя и ввести PIN. Имена, роли, PIN-коды, статусы и подразделения сохранятся.'
+      : 'Все устройства, которые уже входили, при следующем открытии попросят код склада, выбрать имя и ввести PIN. Имена, роли, PIN-коды, статусы и подразделения сохранятся. Это устройство тоже выйдет из приложения — понадобится снова ввести код склада и PIN.';
+    el.devResetConfirmModal.hidden = false;
+    syncBodyModal();
+    // По умолчанию фокус на «Отмене» — чтобы случайно не сбросить устройства
+    setTimeout(() => {
+      if (!el.devResetConfirmModal.hidden && !state.devResetBusy) safeFocus(el.devResetConfirmNo);
+    }, 30);
+  }
+
+  function closeDevResetConfirm() {
+    if (state.devResetBusy || el.devResetConfirmModal.hidden) return;
+    el.devResetConfirmModal.hidden = true;
+    syncBodyModal();
+    if (state.owner) safeFocus(el.devMenuBtn);
+  }
+
+  // После сброса на сервере забываем все входы на этом устройстве:
+  // в рабочем режиме показываем окно кода склада, в демо — выбор имени.
+  function finishDeviceReset() {
+    state.owner = false;
+    state.ownerToken = null;
+    state.ownerBusy = false;
+    state.ownerTarget = null;
+    state.saving = false;
+    writeStoredOwner(null);
+    clearEmployeeSession();
+    state.meId = null;
+    storeMe(null);
+
+    if (state.mode === 'supabase') {
+      state.warehouseToken = null;
+      writeStoredWarehouse(null);
+      state.employees = [];
+      state.filter = null;
+      state.loading = false;
+      state.loadError = null;
+      state.refreshing = false;
+      refreshQueued = false;
+      resetUiForGate();
+      renderAll();
+      openGate();
+      toast('Память устройств сброшена. Введите код склада заново.', 4200);
+      return;
+    }
+
+    state.employees = demoStore.load();
+    resetUiForGate();
+    renderAll();
+    if (state.employees.length) openChooser(false);
+    toast('Память устройств сброшена. Выберите своё имя и введите PIN заново.', 4200);
+  }
+
+  async function confirmDevReset() {
+    if (state.devResetBusy) return;
+    const token = state.ownerToken;
+    if (!token || !state.owner) {
+      dropOwnerMode('Сессия разработчика истекла. Войдите в режим разработчика заново.');
+      return;
+    }
+
+    setDevResetBusy(true);
+    try {
+      await store.resetDevices(token);
+      finishDeviceReset();
+    } catch (err) {
+      console.error('Не удалось сбросить память устройств:', err);
+      if (isWarehouseSessionError(err)) return;
+      if (isOwnerSessionError(err)) {
+        dropOwnerMode('Сессия разработчика истекла. Войдите в режим разработчика заново.');
+        return;
+      }
+      setDevResetBusy(false);
+      toast('Не удалось сбросить память устройств. Проверьте интернет и попробуйте ещё раз.', 3800);
+    }
   }
 
   function setOwnerActionBusy(busy, which) {
@@ -1956,7 +2126,7 @@
     }
   }
 
-  // Нажатие на имя сотрудника: меню действий только у владельца
+  // Нажатие на имя сотрудника: меню действий только в режиме разработчика
   function handleNameClick(empId) {
     if (!state.owner) {
       toast('Недостаточно прав');
@@ -2028,7 +2198,7 @@
     }
     const token = state.ownerToken;
     if (!token) {
-      dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+      dropOwnerMode('Сессия разработчика истекла. Войдите в режим разработчика заново.');
       return;
     }
 
@@ -2047,7 +2217,7 @@
       console.error('Не удалось изменить имя:', err);
       if (isWarehouseSessionError(err)) return;
       if (isOwnerSessionError(err)) {
-        dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+        dropOwnerMode('Сессия разработчика истекла. Войдите в режим разработчика заново.');
         return;
       }
       const raw = errorText(err);
@@ -2115,7 +2285,7 @@
     }
     const token = state.ownerToken;
     if (!token) {
-      dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+      dropOwnerMode('Сессия разработчика истекла. Войдите в режим разработчика заново.');
       return;
     }
 
@@ -2133,7 +2303,7 @@
       console.error('Не удалось изменить роль:', err);
       if (isWarehouseSessionError(err)) return;
       if (isOwnerSessionError(err)) {
-        dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+        dropOwnerMode('Сессия разработчика истекла. Войдите в режим разработчика заново.');
         return;
       }
       setOwnerActionBusy(false, 'role');
@@ -2169,7 +2339,7 @@
     if (id == null) return;
     const token = state.ownerToken;
     if (!token) {
-      dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+      dropOwnerMode('Сессия разработчика истекла. Войдите в режим разработчика заново.');
       return;
     }
 
@@ -2195,7 +2365,7 @@
       console.error('Не удалось сбросить PIN:', err);
       if (isWarehouseSessionError(err)) return;
       if (isOwnerSessionError(err)) {
-        dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+        dropOwnerMode('Сессия разработчика истекла. Войдите в режим разработчика заново.');
         return;
       }
       setOwnerActionBusy(false, 'confirm');
@@ -2297,7 +2467,7 @@
 
   // ---------- Подразделение ----------
 
-  // Менять подразделение может администратор (сотрудник с ролью admin) или владелец
+  // Менять подразделение может администратор (сотрудник с ролью admin) или разработчик
   function canManageDepartments() {
     if (state.owner) return true;
     const me = state.employees.find((e) => e.id === state.meId);
@@ -2322,7 +2492,7 @@
 
     el.deptTitle.textContent = 'Подразделение';
     el.deptSubtitle.textContent =
-      emp.name + ' · отметит: ' + (state.owner ? 'владелец' : employeeNameById(state.meId));
+      emp.name + ' · отметит: ' + (state.owner ? 'разработчик' : employeeNameById(state.meId));
     el.deptOptions.replaceChildren();
 
     const options = [{ code: '', label: DEPT_NONE_LABEL }].concat(
@@ -2381,7 +2551,7 @@
     }
     const token = useOwner ? state.ownerToken : employeeToken();
     if (!token) {
-      if (useOwner) dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+      if (useOwner) dropOwnerMode('Сессия разработчика истекла. Войдите в режим разработчика заново.');
       else handleEmployeeSessionExpired('Сессия устарела. Войдите заново.');
       return;
     }
@@ -2412,7 +2582,7 @@
         state.employees[i] = prev;
       }
       if (useOwner && (isOwnerSessionError(err) || isEmployeeSessionError(err))) {
-        dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+        dropOwnerMode('Сессия разработчика истекла. Войдите в режим разработчика заново.');
       } else if (!useOwner && isEmployeeSessionError(err)) {
         renderList();
         handleEmployeeSessionExpired('Сессия устарела. Войдите заново.');
@@ -2475,7 +2645,7 @@
       if (isWarehouseSessionError(err)) return; // окно кода склада уже открыто
       console.warn('Не удалось выполнить ежедневный сброс:', err);
       if (useOwner && (isOwnerSessionError(err) || isEmployeeSessionError(err))) {
-        dropOwnerMode('Сессия владельца истекла. Войдите как владелец заново.');
+        dropOwnerMode('Сессия разработчика истекла. Войдите в режим разработчика заново.');
       } else if (!useOwner && isEmployeeSessionError(err)) {
         handleEmployeeSessionExpired();
       } else {
@@ -2573,7 +2743,7 @@
       validateMe();
       await restoreStartupSession();
       renderAll();
-      // Сначала проверяем сохранённый вход владельца, потом делаем сброс
+      // Сначала проверяем сохранённый вход разработчика, потом делаем сброс
       await ensureOwnerSession();
       resetExpired(new Date());
       return;
@@ -2637,7 +2807,7 @@
   // ---------- События ----------
 
   // Приложение снова активно (вкладка открыта, фокус, появилась сеть):
-  // проверяем вход владельца, затем сброс наступивших 23:00 и обновление списка.
+  // проверяем вход разработчика, затем сброс наступивших 23:00 и обновление списка.
   function onAppActive() {
     renderSync();
     if (!hasWarehouseAccess()) return;
@@ -2703,7 +2873,7 @@
       if (event.target === el.pinModal) cancelPinModal();
     });
 
-    // Окно входа владельца / выхода из режима владельца
+    // Окно входа разработчика / выхода из режима разработчика
     el.ownerLoginForm.addEventListener('submit', (event) => {
       event.preventDefault();
       submitOwnerLogin();
@@ -2717,7 +2887,24 @@
       if (event.target === el.ownerLoginModal) closeOwnerLoginModal();
     });
 
-    // Меню действий владельца над сотрудником
+    // Меню разработчика (кнопка в шапке видна только в режиме разработчика)
+    el.devMenuBtn.addEventListener('click', openDevMenu);
+    el.devMenuCloseBtn.addEventListener('click', closeDevMenu);
+    el.devResetDevicesBtn.addEventListener('click', openDevResetConfirm);
+    el.devLogoutBtn.addEventListener('click', logoutOwner);
+
+    el.devMenuModal.addEventListener('click', (event) => {
+      if (event.target === el.devMenuModal) closeDevMenu();
+    });
+
+    el.devResetConfirmYes.addEventListener('click', confirmDevReset);
+    el.devResetConfirmNo.addEventListener('click', closeDevResetConfirm);
+
+    el.devResetConfirmModal.addEventListener('click', (event) => {
+      if (event.target === el.devResetConfirmModal) closeDevResetConfirm();
+    });
+
+    // Меню действий разработчика над сотрудником
     el.ownerRenameBtn.addEventListener('click', () => {
       const id = state.ownerTarget;
       if (id == null) return;
@@ -2780,6 +2967,10 @@
       if (!el.gate.hidden) return;
       if (!el.pinModal.hidden) {
         cancelPinModal();
+      } else if (!el.devResetConfirmModal.hidden) {
+        closeDevResetConfirm();
+      } else if (!el.devMenuModal.hidden) {
+        closeDevMenu();
       } else if (!el.ownerConfirmModal.hidden) {
         closeOwnerConfirm();
       } else if (!el.ownerRoleModal.hidden) {

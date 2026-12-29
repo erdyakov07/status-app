@@ -279,7 +279,7 @@ input {
   display: block;
 }
 
-/* Иконка приложения — кнопка входа владельца */
+/* Иконка приложения — кнопка входа разработчика */
 .brand-btn {
   -webkit-appearance: none;
   appearance: none;
@@ -327,6 +327,56 @@ input {
 
 .brand-title-short {
   display: none;
+}
+
+.topbar-right {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+/* Кнопка меню разработчика: показывается только в режиме разработчика */
+.dev-menu-btn {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 203, 5, 0.55);
+  background: rgba(255, 203, 5, 0.14);
+  color: #ffe07a;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, transform 0.1s;
+}
+
+.dev-menu-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.dev-menu-btn:hover {
+  background: rgba(255, 203, 5, 0.24);
+  border-color: var(--accent);
+}
+
+.dev-menu-btn:active {
+  transform: scale(0.96);
+}
+
+.dev-menu-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+  transform: none;
 }
 
 .sync-pill {
@@ -781,7 +831,7 @@ input {
   max-width: 100%;
 }
 
-/* Имя — кнопка: у владельца открывает меню действий, у остальных — «Недостаточно прав» */
+/* Имя — кнопка: в режиме разработчика открывает меню действий, у остальных — «Недостаточно прав» */
 .emp-name {
   -webkit-appearance: none;
   appearance: none;
@@ -1293,7 +1343,7 @@ input {
   transform: none;
 }
 
-/* ---------- Окна владельца ---------- */
+/* ---------- Окна разработчика ---------- */
 
 .owner-text-input {
   padding: 12px 14px;
@@ -1425,6 +1475,22 @@ input {
     font-size: 16px;
   }
 
+  .topbar-right {
+    gap: 6px;
+  }
+
+  .dev-menu-btn {
+    min-height: 28px;
+    gap: 3px;
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+
+  .dev-menu-btn svg {
+    width: 14px;
+    height: 14px;
+  }
+
   .sync-pill {
     gap: 5px;
     padding: 5px 9px;
@@ -1534,6 +1600,15 @@ input {
 @media (max-width: 340px) {
   .brand-title {
     font-size: 14.5px;
+  }
+
+  .topbar-right {
+    gap: 5px;
+  }
+
+  .dev-menu-btn {
+    padding: 4px 7px;
+    font-size: 10.5px;
   }
 
   .sync-pill {
